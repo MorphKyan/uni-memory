@@ -8,6 +8,8 @@ Docker Compose 运行应用、PostgreSQL 和 Qdrant。初始化生成 `.env` 和
 
 审计来源 IP 与限流共用 Express 的代理信任配置。应用应只接受来自预期代理的回源连接。可由最后一层可信代理校验并覆盖 `X-Forwarded-For`，此时应用只需信任最后一层代理。若保留完整转发链，应用需要信任链中实际受控的代理地址或网段，并确保各层处理转发头时不会让访客伪造来源。未配置 `TRUST_PROXY` 时，来源 IP 是与应用直接建立连接的一跳。
 
+启用 [Web 管理台](admin-ui.md) 时，使用 Compose 覆盖文件挂载管理员私密配置，通过反向代理现有 HTTPS 域名的 `/admin/` 访问。
+
 ## 部署令牌与升级
 
 启用 OAuth 时，把 `DEPLOYMENT_TOKEN` 放在私密 `.env` 或容器环境变量中。使用 32 字节随机值的 Base64URL 编码，`npm run init` 会自动生成。部署令牌只在 uni-memory 的 OAuth 授权页输入。每个客户端通过授权码流程获得自己的访问令牌，并可请求刷新令牌。

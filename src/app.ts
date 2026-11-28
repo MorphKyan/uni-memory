@@ -15,6 +15,7 @@ import type { Qdrant } from './qdrant.js';
 import type { Embedder } from './embedding.js';
 import { MemoryStatus } from './status.js';
 import { auditRequests, summarizeMemoryResult, type MemoryAudit, type ToolAudit } from './audit.js';
+import { adminRouter } from './admin.js';
 
 interface Services { store: Store; search: Search; qdrant: Qdrant; cfg: Config; provider?: Provider; embedder?: Embedder }
 export function rateLimit(limit: number, windowMs = 60000): RequestHandler {
@@ -97,16 +98,17 @@ export function createApp(services: Services) {
       res.json(result);
     };
   }
-  app.get('/v1/memories/core', scope('memory:read'), memoryRead('memory_context', req => store.core(queryScope(req))));
-  app.get('/v1/status', scope('memory:read'), async (req, res) => { res.json(await status.get(queryScope(req))); });
-  app.post('/v1/memories/search', scope('memory:read'), memoryRead('memory_search', (req, audit) => {
+  const memoryRoutes = express.Router();
+  memoryRoutes.get('/memories/core', scope('memory:read'), memoryRead('memory_context', req => store.core(queryScope(req))));
+  memoryRoutes.get('/status', scope('memory:read'), async (req, res) => { res.json(await status.get(queryScope(req))); });
+  memoryRoutes.post('/memories/search', scope('memory:read'), memoryRead('memory_search', (req, audit) => {
     audit.search_timings_ms = {};
     return search.search(req.body, audit.search_timings_ms);
   }));
-  app.get('/v1/namespaces', scope('memory:read'), memoryRead('memory_namespaces', req => store.namespaces(req.query)));
-  app.post('/v1/memories/list', scope('memory:read'), memoryRead('memory_list', req => store.list(req.body)));
-  app.get('/v1/memories', scope('memory:read'), memoryRead('memory_get', req => store.get(req.query)));
-  app.get('/v1/memories/history', scope('memory:read'), memoryRead('memory_history', req => store.history(req.query)));
+  memoryRoutes.get('/namespaces', scope('memory:read'), memoryRead('memory_namespaces', req => store.namespaces(req.query)));
+  memoryRoutes.post('/memories/list', scope('memory:read'), memoryRead('memory_list', req => store.list(req.body)));
+  memoryRoutes.get('/memories', scope('memory:read'), memoryRead('memory_get', req => store.get(req.query)));
+  memoryRoutes.get('/memories/history', scope('memory:read'), memoryRead('memory_history', req => store.history(req.query)));
   function memoryMutation(operation: 'write' | 'delete'): RequestHandler {
     return async (req, res) => {
       const audit: MemoryAudit = {};
@@ -120,11 +122,13 @@ export function createApp(services: Services) {
       res.status(result.status === 'conflict' ? 409 : result.status === 'created' ? 201 : 200).json(result);
     };
   }
-  app.post('/v1/memories', scope('memory:write'), memoryMutation('write'));
-  app.post('/v1/memories/delete', scope('memory:write'), memoryMutation('delete'));
-  app.get('/v1/tasks', scope('memory:admin'), async (_req, res) => {
+  memoryRoutes.post('/memories', scope('memory:write'), memoryMutation('write'));
+  memoryRoutes.post('/memories/delete', scope('memory:write'), memoryMutation('delete'));
+  memoryRoutes.get('/tasks', scope('memory:admin'), async (_req, res) => {
     res.json((await store.pool.query('SELECT memory_id,attempts,failed,available_at,error_code FROM index_jobs ORDER BY available_at LIMIT 100')).rows);
   });
+  app.use('/v1', memoryRoutes);
+  if (cfg.adminEnabled) app.use('/admin', adminRouter(cfg, store.pool, memoryRoutes));
   app.post('/mcp', async (req, res) => {
     const results = new Map<string | number, ToolAudit>();
     res.locals.auditToolResults = results;

@@ -1,6 +1,6 @@
 # 服务接口
 
-客户端 `/v1` 与 `/mcp` 请求使用 `Authorization: Bearer ...`，接受 OAuth 签发给本服务的访问令牌或 CLI 签发的静态令牌。记忆操作的身份由服务端根据令牌确定。`memory:admin` 包含读写权限。令牌及审计管理使用部署侧 CLI。详见 [部署与运维](operations.md)。
+客户端 `/v1` 与 `/mcp` 请求使用 `Authorization: Bearer ...`，接受 OAuth 签发给本服务的访问令牌或服务签发的静态令牌。记忆操作的身份由服务端根据令牌确定。`memory:admin` 包含读写权限。令牌及审计可通过部署侧 CLI 或 [Web 管理台](admin-ui.md) 管理。浏览器管理接口在 `/admin/api`，使用独立的会话认证。
 
 | REST | 权限 | MCP |
 | --- | --- | --- |

@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@theme {
+  --color-background: #ffffff;
+  --color-surface: #fafafa;
+  --color-foreground: #141414;
+  --color-muted: #f4f4f4;
+  --color-muted-foreground: #606060;
+  --color-border: #e4e4e4;
+  --color-primary: #171717;
+  --color-primary-foreground: #ffffff;
+  --color-destructive: #a72629;
+  --color-positive: #176349;
+  --color-warning: #835316;
+  --font-sans: Inter, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+@layer base {
+  body { @apply bg-background text-foreground antialiased; }
+  button:not(:disabled), summary { cursor: pointer; }
+  :focus-visible { outline: 2px solid #555; outline-offset: 2px; }
+  input[type="checkbox"] { @apply size-4 accent-primary; }
+  ::selection { @apply bg-neutral-200; }
+}
+
+@layer components {
+  .brand-mark { @apply grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground; }
+  .brand-link { @apply flex items-center gap-2.5 rounded-md p-2 font-semibold tracking-tight; }
+  .admin-layout { @apply min-h-dvh lg:grid lg:grid-cols-[224px_minmax(0,1fr)]; }
+  .side-nav { @apply flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-2 lg:sticky lg:top-0 lg:h-dvh lg:flex-col lg:flex-nowrap lg:items-stretch lg:justify-start lg:border-r lg:border-b-0 lg:px-4 lg:py-6; }
+  .nav-links { @apply order-3 flex w-full flex-wrap gap-1 lg:order-0 lg:mt-6 lg:grid; }
+  .nav-link { @apply flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium whitespace-nowrap text-muted-foreground hover:bg-muted hover:text-foreground; }
+  .nav-link.router-link-active { @apply bg-neutral-200/70 text-foreground; }
+  .account-footer { @apply flex min-w-0 items-center justify-between gap-2 lg:mt-auto lg:border-t lg:border-border lg:px-2 lg:pt-4; }
+  .workspace { @apply mx-auto w-full max-w-[1360px] px-4 py-7 sm:px-7 lg:px-10 lg:py-10; }
+  .page-head { @apply mb-6 flex flex-wrap items-end justify-between gap-4 sm:mb-8; }
+  .page-head h1 { @apply text-3xl font-semibold tracking-tight; }
+  .page-head p { @apply mt-2 text-sm leading-6 text-muted-foreground; }
+  .panel { @apply min-w-0 rounded-xl border border-border bg-background; }
+  .panel-heading { @apply flex items-center gap-2 border-b border-border px-4 py-3.5 text-sm font-semibold; }
+  .filter-bar { @apply flex flex-wrap items-end gap-3 border-b border-border p-4; }
+  .form-label { @apply grid min-w-0 gap-1.5 text-sm font-medium; }
+  .check-label { @apply flex min-h-9 items-center gap-2 text-sm; }
+  .field { @apply min-h-9 w-full rounded-md border border-border bg-background px-3 py-2 text-sm shadow-xs placeholder:text-muted-foreground focus-visible:border-neutral-500 focus-visible:outline-1 focus-visible:outline-offset-0 disabled:bg-muted; }
+  .field-icon { @apply pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted-foreground; }
+  .badge { @apply inline-flex max-w-full items-center rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-medium break-all text-muted-foreground; }
+  .badge.text-destructive { color: var(--color-destructive); }
+  .badge.text-positive { color: var(--color-positive); }
+  .inline-notice { @apply bg-surface px-4 py-2 text-sm text-muted-foreground; }
+  .error-text { @apply text-sm leading-6 text-destructive; }
+  .empty { @apply px-4 py-8 text-sm text-muted-foreground; }
+  .memory-grid { @apply grid min-h-80 lg:grid-cols-[minmax(230px,0.85fr)_minmax(0,1.4fr)]; }
+  .memory-list { @apply min-w-0 border-b border-border lg:border-r lg:border-b-0; }
+  .memory-row { @apply flex w-full items-center gap-2 border-b border-border px-4 py-3.5 text-left text-sm last:border-b-0 hover:bg-surface focus-visible:outline-offset-[-2px]; }
+  .memory-row[aria-pressed="true"] { @apply bg-muted; }
+  .dialog-actions { @apply flex flex-wrap justify-end gap-2 pt-1; }
+  .table-scroll { @apply overflow-x-auto; }
+  .table-scroll table { @apply w-full border-collapse text-left text-sm; }
+  .table-scroll th { @apply bg-surface text-xs font-medium whitespace-nowrap text-muted-foreground; }
+  .table-scroll :is(th, td) { @apply border-b border-border px-4 py-3; }
+  .table-scroll tr:last-child td { @apply border-b-0; }
+  .metric { @apply grid gap-2 p-4; }
+  .metric :is(p, small) { @apply text-sm text-muted-foreground; }
+  .metric strong { @apply text-2xl font-semibold tracking-tight; }
+  .status-details { @apply grid gap-x-6 gap-y-4 p-4 text-sm sm:grid-cols-2; }
+  .status-details dt { @apply mb-1 text-xs text-muted-foreground; }
+}

@@ -8,7 +8,10 @@
   },
   "scripts": {
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build": "tsc -p tsconfig.json",
+    "build": "node node_modules/typescript-native/bin/tsc -p tsconfig.json && npm run build:web",
+    "build:web": "npm run check:web && vite build --config web/vite.config.ts",
+    "check:web": "node scripts/check-web.cjs --noEmit -p web/tsconfig.json",
+    "admin:setup": "node dist/src/admin-setup.js",
     "test": "npm run build && node --test dist/test/*.test.js",
     "start": "node dist/src/main.js",
     "migrate": "node dist/src/migrate.js",
@@ -21,21 +24,35 @@
     "plugin:build": "node scripts/build-chatgpt-plugin.mjs"
   },
   "dependencies": {
-    "@huggingface/transformers": "4.3.1",
+    "@huggingface/transformers": "4.3.2",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/express": "2.0.2",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
     "express": "5.3.0",
-    "oidc-provider": "9.13.1",
+    "oidc-provider": "9.15.1",
+    "otpauth": "9.6.0",
     "pg": "8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@lucide/vue": "1.83.0",
+    "@tailwindcss/vite": "4.3.5",
     "@types/express": "5.0.6",
-    "@types/node": "24.19.2",
-    "@types/oidc-provider": "9.12.1",
+    "@types/node": "24.19.4",
+    "@types/oidc-provider": "9.15.0",
     "@types/pg": "8.23.1",
-    "typescript": "7.0.2"
+    "@vitejs/plugin-vue": "6.0.11",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "reka-ui": "2.12.0",
+    "tailwind-merge": "3.7.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3",
+    "typescript-native": "npm:typescript@7.0.2",
+    "vite": "8.4.0",
+    "vue": "3.5.46",
+    "vue-router": "5.5.3",
+    "vue-tsc": "3.3.14"
   }
 }

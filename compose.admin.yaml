@@ -1,0 +1,11 @@
+services:
+  app:
+    environment:
+      ADMIN_ENABLED: "true"
+      ADMIN_USERNAME: ${ADMIN_USERNAME:?请在 .env 设置管理员用户名}
+      ADMIN_SECRET_FILE: /run/secrets/uni_memory_admin
+    secrets:
+      - uni_memory_admin
+secrets:
+  uni_memory_admin:
+    file: ./.secrets/admin.json

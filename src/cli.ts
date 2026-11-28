@@ -7,6 +7,7 @@ import { Indexer } from './indexer.js';
 import { Qdrant } from './qdrant.js';
 import { organize } from './organize.js';
 import { AppError } from './validation.js';
+import { listOAuthGrants, revokeOAuthGrant } from './oauth-grants.js';
 
 const [command, ...args] = process.argv.slice(2);
 const pool = createPool(process.env.DATABASE_URL);
@@ -34,10 +35,9 @@ try {
     case 'token-revoke':
       await pool.query('UPDATE client_tokens SET revoked_at=now(),version=version+1 WHERE id=$1 AND revoked_at IS NULL', [args[0]]); console.log('已撤销'); break;
     case 'oauth-revoke':
-      await pool.query("DELETE FROM oauth_state WHERE grant_id=$1 OR (model='Grant' AND id=$1)", [args[0]]); console.log('已撤销 OAuth 授权'); break;
+      await revokeOAuthGrant(pool, args[0]); console.log('已撤销 OAuth 授权'); break;
     case 'oauth-list':
-      console.log(JSON.stringify((await pool.query(`SELECT id,payload->>'clientId' AS client_id,expires_at
-        FROM oauth_state WHERE model='Grant' AND expires_at>now() ORDER BY expires_at DESC,id`)).rows, null, 2));
+      console.log(JSON.stringify(await listOAuthGrants(pool), null, 2));
       break;
     case 'audit-list':
       console.log(JSON.stringify(await readAudit(pool, Object.fromEntries(new URLSearchParams(args[0]))), null, 2));

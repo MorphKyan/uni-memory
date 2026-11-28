@@ -14,6 +14,7 @@ const routes = new Set([
   '/oauth/auth', '/oauth/token', '/oauth/token/revocation', '/oauth/jwks', '/oauth/.well-known/oauth-authorization-server',
   '/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp',
   '/.well-known/oauth-authorization-server', '/.well-known/oauth-authorization-server/oauth',
+  '/admin/api/login', '/admin/api/logout', '/admin/api/bearers', '/admin/api/oauth-grants',
 ]);
 const methods = new Set(['server/discover', 'initialize', 'notifications/initialized', 'notifications/cancelled',
   'ping', 'tools/list', 'tools/call', 'resources/list', 'resources/read', 'prompts/list', 'prompts/get']);
@@ -131,10 +132,19 @@ export function auditRequests(pool: Pool): RequestHandler {
   }
   return (req, res, next) => {
     const path = req.path.replace(/\/$/, '').toLowerCase() || '/';
+    if (/^\/admin(?:\/(?!api(?:\/|$)).*)?$/.test(path) || path === '/admin/api/session' || path === '/admin/api/audit') {
+      next();
+      return;
+    }
     const channel = /^\/v1(?:\/|$)/.test(path) ? 'rest' : /^\/mcp(?:\/|$)/.test(path) ? 'mcp'
-      : /^\/(?:oauth|interaction|\.well-known)(?:\/|$)/.test(path) ? 'oauth' : 'other';
+      : /^\/(?:oauth|interaction|\.well-known)(?:\/|$)/.test(path) ? 'oauth'
+        : /^\/admin\/api(?:\/|$)/.test(path) ? 'admin' : 'other';
+    const bearerAction = /^\/admin\/api\/bearers\/[^/]+\/(edit|rotate|revoke)$/.exec(path)?.[1];
     const route = routes.has(path) ? path
-      : /^\/interaction\/[^/]+$/.test(path) ? '/interaction/:uid' : '(unmatched)';
+      : /^\/interaction\/[^/]+$/.test(path) ? '/interaction/:uid'
+        : bearerAction ? `/admin/api/bearers/:id/${bearerAction}`
+          : /^\/admin\/api\/oauth-grants\/[^/]+\/revoke$/.test(path) ? '/admin/api/oauth-grants/:id/revoke'
+            : channel === 'admin' && routes.has(path.replace('/admin/api', '/v1')) ? path : '(unmatched)';
     const requestId = randomUUID();
     const started = new Date();
     const time = performance.now();
@@ -162,11 +172,12 @@ export function auditRequests(pool: Pool): RequestHandler {
           source_ip: sourceIp,
           ...rpc?.metrics,
           ...roundSearchTimings(res.locals.auditMemory as MemoryAudit | undefined),
+          ...res.locals.auditCredential,
           http_version: req.httpVersion,
           protocol: req.secure ? 'https' : req.protocol === 'http' ? 'http' : undefined,
           mcp_version: route === '/mcp' && typeof mcpVersion === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(mcpVersion) ? mcpVersion : undefined,
           auth: identity?.tokenId ? 'bearer' : identity?.clientId.startsWith('oauth:') ? 'oauth'
-            : req.headers.authorization ? 'unverified' : undefined,
+            : channel === 'admin' && identity ? 'session' : req.headers.authorization ? 'unverified' : undefined,
           request_bytes: byteLength(req.get('content-length')),
           response_bytes: byteLength(res.getHeader('content-length')),
           error,

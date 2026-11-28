@@ -11,7 +11,7 @@ npm run init
 docker compose up -d --build
 ```
 
-运维使用部署侧 CLI 和 REST API。OAuth 授权页使用部署环境里的 `DEPLOYMENT_TOKEN`，由初始化生成。客户端持有各自的 Bearer 令牌。[部署、升级与凭据管理](docs/operations.md)
+运维可使用部署侧 CLI、REST API 或可选的 [Web 管理台](docs/admin-ui.md)。OAuth 授权页使用部署环境里的 `DEPLOYMENT_TOKEN`，由初始化生成。客户端持有各自的 Bearer 令牌。[部署、升级与凭据管理](docs/operations.md)
 
 使用 Bearer Token 接入时，为每个客户端生成独立令牌，并将 Streamable HTTP MCP 地址设为服务的 `/mcp` 路径：
 

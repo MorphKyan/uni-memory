@@ -119,7 +119,7 @@ test('OAuth 要求在部署环境配置有效令牌', async () => {
   }
 });
 
-test('管理台入口已移除，独立 Bearer 仍可访问且权限不足触发质询', async () => {
+test('管理台默认关闭，独立 Bearer 可访问且权限不足触发质询', async () => {
   const deploymentToken = 'synthetic-deployment-token-for-authorization';
   const reader = 'synthetic-static-bearer-read-client';
   const writer = 'synthetic-static-bearer-write-client';
@@ -150,6 +150,7 @@ test('管理台入口已移除，独立 Bearer 仍可访问且权限不足触发
     const address = server.address(); assert(address && typeof address !== 'string');
     const base = `http://127.0.0.1:${address.port}`;
     assert.equal((await fetch(base)).status, 404);
+    assert.equal((await fetch(`${base}/admin/`)).status, 404);
     assert.equal((await fetch(`${base}/ui/login`, { method: 'POST' })).status, 404);
     assert.equal((await fetch(`${base}/v1/tasks`, { headers: { Cookie: 'uni_memory_admin=synthetic' } })).status, 401);
     const input = { namespace: 'global', key: 'synthetic.auth', type: 'fact', content: '合成事实', source: { reference: 'synthetic:test' }, idempotency_key: 'synthetic-auth-test' };
