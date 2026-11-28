@@ -25,7 +25,7 @@ export class EmbeddingWorker implements Embedder {
   readonly dimensions: number;
   private sequence = 0;
   private pending = new Map<number, { resolve: (value: number[][]) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
-  failure?: string;
+  private closed = false;
   status: EmbeddingStatus = { state: 'unloaded', error_code: null };
   constructor(name: ModelName, public dtype: string = models[name]?.dtype, cache = './.cache/models') {
     if (!Object.hasOwn(models, name) || !['q8', 'q4', 'fp32'].includes(dtype)) throw new Error('未知 embedding 模型或精度');
@@ -35,7 +35,7 @@ export class EmbeddingWorker implements Embedder {
     this.worker = new Worker(new URL('./embedding-worker.js', import.meta.url), { workerData: { name, dtype, cache } });
     this.worker.on('message', (message: { state: EmbeddingStatus['state']; error?: string } | { id: number; vectors?: number[][]; error?: string }) => {
       if ('state' in message) {
-        if (!this.failure) this.status = { state: message.state, error_code: message.error ?? null };
+        if (!this.closed) this.status = { state: message.state, error_code: message.error ?? null };
         return;
       }
       const pending = this.pending.get(message.id);
@@ -46,17 +46,17 @@ export class EmbeddingWorker implements Embedder {
         pending.reject(new Error(message.error ?? 'invalid_embedding_dimensions'));
       } else pending.resolve(message.vectors);
     });
-    const fail = (error: Error) => {
+    const fail = () => {
+      this.closed = true;
       this.status = { state: 'failed', error_code: 'embedding_worker_closed' };
-      this.failure ??= `${error.name}: ${error.message.replace(/https?:\/\/\S+/g, '[url]').slice(0, 300)}`;
       for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error('embedding_worker_closed')); }
       this.pending.clear();
     };
     this.worker.on('error', fail);
-    this.worker.on('exit', code => fail(new Error(`worker_exit_${code}`)));
+    this.worker.on('exit', fail);
   }
   embed(texts: string[], query = false) {
-    if (this.failure || this.pending.size >= 16 || !texts.length || texts.length > 64) return Promise.reject(new Error('embedding_unavailable'));
+    if (this.closed || this.pending.size >= 16 || !texts.length || texts.length > 64) return Promise.reject(new Error('embedding_unavailable'));
     const id = ++this.sequence;
     return new Promise<number[][]>((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('embedding_timeout')); }, 1200000);

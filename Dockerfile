@@ -7,15 +7,15 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY test ./test
 COPY web ./web
-COPY scripts/check-web.cjs ./scripts/check-web.cjs
+COPY docs/shared-memory-policy.md ./docs/shared-memory-policy.md
 RUN npm run build
 
 FROM build AS test
 COPY scripts ./scripts
-COPY docs/shared-memory-policy.md ./docs/shared-memory-policy.md
 COPY skills/shared-memory ./skills/shared-memory
 COPY hooks ./hooks
 COPY plugins ./plugins
+COPY antigravity ./antigravity
 CMD ["npm", "run", "test:integration"]
 
 FROM build AS production-deps
@@ -28,6 +28,7 @@ COPY --from=production-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist/src ./dist/src
 COPY --from=build --chown=node:node /app/dist/web ./dist/web
 COPY package.json ./
+COPY --from=build /app/docs/shared-memory-policy.md ./docs/shared-memory-policy.md
 COPY --from=build /app/src/schema ./src/schema
 RUN mkdir /models && chown node:node /models
 USER node

@@ -51,7 +51,7 @@ function paginate<T>(rows: T[], count: number, position: (row: T) => unknown) {
     ? Buffer.from(JSON.stringify(position(items.at(-1)!))).toString('base64url') : null };
 }
 
-export interface JournalEvent {
+interface JournalEvent {
   id: string;
   title: string;
   theme: string | null;

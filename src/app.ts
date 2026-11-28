@@ -15,12 +15,12 @@ import type { Search } from './search.js';
 import type { Qdrant } from './qdrant.js';
 import type { Embedder } from './embedding.js';
 import { MemoryStatus } from './status.js';
-import { auditRequests, summarizeMemoryResult, type MemoryAudit, type ToolAudit } from './audit.js';
+import { auditRequests, summarizeMemoryResult, type MemoryAudit } from './audit.js';
 import { adminRouter } from './admin.js';
 import { Journal } from './journal.js';
 
 interface Services { store: Store; search: Search; qdrant: Qdrant; cfg: Config; provider?: Provider; embedder?: Embedder }
-export function rateLimit(limit: number, windowMs = 60000): RequestHandler {
+export function rateLimit(limit: number): RequestHandler {
   const clients = new Map<string, { count: number; until: number }>();
   return (req, res, next) => {
     const now = Date.now();
@@ -29,7 +29,8 @@ export function rateLimit(limit: number, windowMs = 60000): RequestHandler {
     if (!record || record.until <= now) {
       if (clients.size >= 10000) for (const [id, item] of clients) if (item.until <= now) clients.delete(id);
       if (clients.size >= 10000) { res.locals.auditError = 'rate_limited'; res.status(429).json({ error: 'rate_limited' }); return; }
-      record = { count: 0, until: now + windowMs }; clients.set(key, record);
+      record = { count: 0, until: now + 60_000 };
+      clients.set(key, record);
     }
     if (++record.count > limit) {
       res.locals.auditError = 'rate_limited';
@@ -145,10 +146,13 @@ export function createApp(services: Services) {
   journalWeb.get('/', (_req, res) => { res.sendFile(fileURLToPath(new URL('../web/journal/index.html', import.meta.url))); });
   app.use('/journal', journalWeb);
   app.post('/mcp', async (req, res) => {
-    const results = new Map<string | number, ToolAudit>();
-    res.locals.auditToolResults = results;
-    // 旧版批量请求仍可逐条返回工具结果，现代单请求使用 HTTP 权限质询。
-    const handler = createMcpHandler(() => createMcpServer(store, search, status, journal, res.locals.identity, !Array.isArray(req.body), (id, result) => results.set(id, result)));
+    if (Array.isArray(req.body)) {
+      res.locals.auditError = 'invalid_input';
+      res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'JSON-RPC batches are not supported' } });
+      return;
+    }
+    const handler = createMcpHandler(() => createMcpServer(store, search, status, journal, res.locals.identity,
+      result => { res.locals.auditToolResult = result; }));
     try {
       const work = toNodeHandler(handler)(req, res, req.body);
       res.locals.auditWork = work;

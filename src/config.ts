@@ -1,4 +1,7 @@
+import { createRequire } from 'node:module';
 import { z } from 'zod';
+
+export const appVersion: string = createRequire(import.meta.url)('../../package.json').version;
 
 export function config(env: NodeJS.ProcessEnv = process.env) {
   const publicUrl = new URL(env.PUBLIC_URL ?? 'http://127.0.0.1:3000');

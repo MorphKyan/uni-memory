@@ -12,7 +12,7 @@ export const adminSecret = z.object({
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
-export function derivePassword(password: string, salt: string): Promise<Buffer> {
+function derivePassword(password: string, salt: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     scrypt(password, Buffer.from(salt, 'hex'), 64, { N: 32768, r: 8, p: 3, maxmem: 48 * 1024 * 1024 },
       (error, key) => error ? reject(error) : resolve(key));
@@ -36,10 +36,10 @@ export function loadAdminCredentials(username: string, path: string) {
     username,
     generation: digest(JSON.stringify([username, secret.salt, secret.password_hash, secret.totp_secret])),
     secretId: digest(secret.totp_secret),
-    async verify(name: string, password: string, code: string, now = Date.now) {
+    async verify(name: string, password: string, code: string) {
       const passwordMatches = timingSafeEqual(await derivePassword(password, secret.salt), expected);
       const nameMatches = timingSafeEqual(Buffer.from(digest(name), 'hex'), nameHash);
-      const timestamp = now();
+      const timestamp = Date.now();
       const delta = totp.validate({ token: code, timestamp, window: 1 });
       if (passwordMatches && nameMatches && delta !== null) return Math.floor(timestamp / 30_000) + delta;
       return null;

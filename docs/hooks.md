@@ -8,7 +8,7 @@
 | --- | --- | --- | --- | --- |
 | Codex | `hooks.json`（`hooks` 包装） | `SessionStart`、`SubagentStart` | `hooks/hooks.json` + `hooks/uni-memory-context.cjs` | `npm run plugin:build:agent` |
 | CodeBuddy | `settings.json`（`hooks` 包装） | `SessionStart`、`SubagentStart` | `hooks/hooks.json` + `hooks/uni-memory-context.cjs` | `npm run plugin:build:agent` |
-| Antigravity | `hooks.json`（顶层命名对象） | `SessionStart` | `antigravity/hooks.json` + `antigravity/scripts/uni-memory-context.cjs` | `npm run plugin:build:antigravity` |
+| Antigravity | `hooks.json`（顶层命名对象） | `SessionStart` | `antigravity/hooks.json` + `hooks/uni-memory-context.cjs` | `npm run plugin:build:antigravity` |
 
 ## 1. Codex
 
@@ -37,7 +37,7 @@
 }
 ```
 
-- **文件格式**：`hooks.json` 顶层以命名 Hook 对象为键（`uni-memory-context`），直接包含扁平的 `SessionStart` handler 数组；插件打包时放在插件根目录 `hooks.json`，并使用相对路径 `node ./scripts/uni-memory-context.cjs`（宿主以插件根目录为 `cwd`）。Windows 宿主通过 `cmd /c` 执行命令，不使用 PowerShell `&` 前缀。
+- **文件格式**：`hooks.json` 顶层以命名 Hook 对象为键（`uni-memory-context`），直接包含扁平的 `SessionStart` handler 数组；插件打包时放在插件根目录 `hooks.json`，宿主以插件根目录为 `cwd` 执行 `node ./scripts/uni-memory-context.cjs --antigravity`。Windows 宿主通过 `cmd /c` 执行命令。
 - **独立安装**：
 
 ```sh

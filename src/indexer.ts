@@ -79,9 +79,4 @@ export class Indexer {
       client.release(broken);
     }
   }
-  async rebuild() {
-    // 重新登记全部事实；现有集合仍可检索，切换仅在新集合完整后发生。
-    await this.pool.query(`INSERT INTO index_jobs(memory_id) SELECT id FROM memories
-      ON CONFLICT(memory_id) DO UPDATE SET attempts=0,failed=false,error_code=NULL,available_at=now()`);
-  }
 }

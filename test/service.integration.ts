@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { before, after } from 'node:test';
 import { createServer, request as httpRequest, type Server } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +19,7 @@ import { Indexer } from '../src/indexer.js';
 import { config, type Config } from '../src/config.js';
 import { createApp } from '../src/app.js';
 import { readAudit } from '../src/audit.js';
-import { changeBearer, createBearer, issueToken, listBearers } from '../src/tokens.js';
+import { changeBearer, createBearer, listBearers } from '../src/tokens.js';
 import { createOAuth } from '../src/oauth.js';
 import { collectionName, type Embedder } from '../src/embedding.js';
 import { organize } from '../src/organize.js';
@@ -46,9 +46,9 @@ before(async () => {
   cfg = config({ ...process.env, PUBLIC_URL: base, TRUST_PROXY: '' });
   qdrant = new Qdrant(cfg);
   await qdrant.request('/collections');
-  writer = (await issueToken(pool, 'codex-test', ['memory:read', 'memory:write'])).token;
-  reader = (await issueToken(pool, 'codebuddy-test', ['memory:read'])).token;
-  admin = (await issueToken(pool, 'admin-test', ['memory:admin'])).token;
+  writer = (await createBearer(pool, { client_id: 'codex-test', scopes: ['memory:read', 'memory:write'] })).token;
+  reader = (await createBearer(pool, { client_id: 'codebuddy-test', scopes: ['memory:read'] })).token;
+  admin = (await createBearer(pool, { client_id: 'admin-test', scopes: ['memory:admin'] })).token;
   server.on('request', createApp({ cfg, store, qdrant, search: new Search(store, qdrant) }));
 });
 after(async () => {
@@ -59,9 +59,9 @@ after(async () => {
 test('CLI 管理现有 Bearer 的数据操作，并统计 REST 和 MCP 审计', async () => {
   const client = 'audit-' + randomUUID();
   const clientBefore = client + '-previous';
-  const existing = await issueToken(pool, clientBefore, ['memory:read']);
+  const existing = await createBearer(pool, { client_id: clientBefore, scopes: ['memory:read'] });
   const listed = await listBearers(pool);
-  const old = listed.find(row => row.id === existing.id);
+  const old = listed.find(row => row.id === existing.bearer.id);
   assert(old);
   assert.equal(old.client_id, clientBefore);
   assert(!JSON.stringify(listed).includes(existing.token));
@@ -70,16 +70,16 @@ test('CLI 管理现有 Bearer 的数据操作，并统计 REST 和 MCP 审计', 
   assert.equal((await request('/v1/namespaces', issued.token)).status, 200);
 
   const expires = new Date(Date.now() + 2 * 86400_000).toISOString();
-  const { bearer: settings } = await changeBearer(pool, existing.id, 'edit', {
+  const { bearer: settings } = await changeBearer(pool, old.id, 'edit', {
     expected_version: old.version, client_id: client, scopes: ['memory:read', 'memory:write'], expires_at: expires,
   });
   assert.equal(settings.expires_at.toISOString(), expires);
   assert.deepEqual(settings.scopes, ['memory:read', 'memory:write']);
   assert.equal(settings.client_id, client);
-  await assert.rejects(changeBearer(pool, existing.id, 'rotate', { expected_version: old.version }), { status: 409 });
-  const rotation = await changeBearer(pool, existing.id, 'rotate', { expected_version: settings.version });
+  await assert.rejects(changeBearer(pool, old.id, 'rotate', { expected_version: old.version }), { status: 409 });
+  const rotation = await changeBearer(pool, old.id, 'rotate', { expected_version: settings.version });
   assert(rotation.token);
-  assert.equal(rotation.bearer.id, existing.id);
+  assert.equal(rotation.bearer.id, old.id);
   assert.equal((await request('/v1/namespaces', existing.token)).status, 401);
 
   const query = 'synthetic private query text';
@@ -100,11 +100,13 @@ test('CLI 管理现有 Bearer 的数据操作，并统计 REST 和 MCP 审计', 
     { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_context', arguments: { namespaces: ['global'] } } },
     { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_write', arguments: fact() } },
   ], { Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-03-26' });
-  assert.equal(batched.status, 200);
-  await batched.text();
-  await changeBearer(pool, existing.id, 'revoke', { expected_version: rotation.bearer.version });
+  assert.equal(batched.status, 400);
+  assert.equal((await batched.json()).error.code, -32600);
+  const batchId = batched.headers.get('x-request-id');
+  assert(batchId);
+  await changeBearer(pool, old.id, 'revoke', { expected_version: rotation.bearer.version });
   assert.equal((await request('/v1/namespaces', rotation.token)).status, 401);
-  await assert.rejects(changeBearer(pool, existing.id, 'rotate', { expected_version: rotation.bearer.version + 1 }), { status: 409 });
+  await assert.rejects(changeBearer(pool, old.id, 'rotate', { expected_version: rotation.bearer.version + 1 }), { status: 409 });
 
   let report;
   for (let i = 0; i < 20; i++) {
@@ -114,7 +116,7 @@ test('CLI 管理现有 Bearer 的数据操作，并统计 REST 和 MCP 审计', 
   }
   assert(report);
   const search = report.entries.find((row: { request_id: string }) => row.request_id === requestId);
-  assert.equal(search.token_id, existing.id);
+  assert.equal(search.token_id, old.id);
   assert.equal(search.details.input.query_length, query.length);
   assert.equal(search.details.source_ip, '127.0.0.1');
   assert.equal(search.details.returned_count, 0);
@@ -123,13 +125,10 @@ test('CLI 管理现有 Bearer 的数据操作，并统计 REST 和 MCP 审计', 
   assert(search.duration_ms >= search.details.search_timings_ms.postgresql);
   assert(report.entries.some((row: { tool: string; outcome: string }) => row.tool === 'memory_list' && row.outcome === 'success'));
   assert(report.entries.some((row: { tool: string; outcome: string; status: number }) => row.tool === 'memory_write' && row.outcome === 'error' && row.status === 403));
-  const batch = report.entries.find((row: { rpc_method: string }) => row.rpc_method === '(batch)');
+  const batch = report.entries.find((row: { request_id: string }) => row.request_id === batchId);
   assert.equal(batch.outcome, 'error');
-  assert.deepEqual(batch.details.rpc_batch.map((item: { tool: string; error?: string }) => [item.tool, item.error]),
-    [['memory_context', undefined], ['memory_write', 'insufficient_scope']]);
-  assert.equal(batch.details.rpc_batch[0].returned_count, 0);
-  assert(batch.details.rpc_batch[0].tool_duration_ms >= 0);
-  assert.equal(batch.details.rpc_batch[1].returned_count, undefined);
+  assert.equal(batch.details.error, 'invalid_input');
+  assert.equal(batch.tool, null);
   assert(report.buckets?.some((bucket: { outcome: string; count: number }) => bucket.outcome === 'error' && bucket.count >= 2));
   for (const value of [query, rotation.token, issued.token, '198.51.100.11']) assert(!JSON.stringify(report).includes(value));
   const errors = await readAudit(pool, { client, channel: 'mcp', outcome: 'error' });
@@ -149,7 +148,7 @@ test('CLI 管理现有 Bearer 的数据操作，并统计 REST 和 MCP 审计', 
 });
 
 test('审计关联可信来源、实际记忆变更、幂等重试和分页返回量', async () => {
-  const { token } = await issueToken(pool, 'audit-mutations', ['memory:read', 'memory:write']);
+  const { token } = await createBearer(pool, { client_id: 'audit-mutations', scopes: ['memory:read', 'memory:write'] });
   const server = createApp({ cfg: { ...cfg, trustProxy: ['loopback', '192.0.2.0/24'] }, store, qdrant, search: new Search(store, qdrant) })
     .listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -175,11 +174,13 @@ test('审计关联可信来源、实际记忆变更、幂等重试和分页返�
     const updated = await post('/v1/memories', update);
     const replay = await post('/v1/memories', update);
     const list = await post('/v1/memories/list', { namespaces: [input.namespace], limit: 1 });
-    const deleted = await post('/mcp', [
-      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'memory_delete', arguments: {
-        id, expected_version: 2, idempotency_key: randomUUID(),
-      } } },
-    ], { Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-03-26' });
+    const deleted = await post('/mcp', {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+        name: 'memory_delete', arguments: { id, expected_version: 2, idempotency_key: randomUUID() },
+        _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} },
+      },
+    }, { Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2026-07-28',
+      'Mcp-Method': 'tools/call', 'Mcp-Name': 'memory_delete' });
     assert.equal(deleted.status, 200);
     const requests = [created, updated, replay, list, deleted].map(response => response.id);
     let rows = [];
@@ -202,7 +203,8 @@ test('审计关联可信来源、实际记忆变更、幂等重试和分页返�
     assert.equal(byId.get(replay.id).idempotent_replay, true);
     assert.equal(byId.get(list.id).returned_count, 1);
     assert.equal(byId.get(list.id).has_more, false);
-    const deletion = byId.get(deleted.id).rpc_batch[0];
+    const deletion = byId.get(deleted.id);
+    assert(deletion.tool_duration_ms >= 0);
     assert.equal(deletion.memory_id, id);
     assert.equal(deletion.mutation_result, 'deleted');
     assert.equal(deletion.input.expected_version, 2);
@@ -484,11 +486,11 @@ test('权限、过期与撤销、来源校验、Host/Origin、大小及凭据拒
   assert.equal(invalidHost, 403);
   assert.equal((await request('/v1/memories', writer, fact(randomUUID(), 'x'.repeat(40000)))).status, 413);
   assert.equal((await request('/v1/memories', writer, fact(randomUUID(), 'api_key=synthetic_credentials_for_rejection'))).status, 422);
-  const expired = await issueToken(pool, 'expired', ['memory:read']);
-  await pool.query("UPDATE client_tokens SET expires_at=now()-interval '1 second' WHERE id=$1", [expired.id]);
+  const expired = await createBearer(pool, { client_id: 'expired', scopes: ['memory:read'] });
+  await pool.query("UPDATE client_tokens SET expires_at=now()-interval '1 second' WHERE id=$1", [expired.bearer.id]);
   assert.equal((await request('/v1/memories/core', expired.token)).status, 401);
-  const revoked = await issueToken(pool, 'revoked', ['memory:read']);
-  await pool.query('UPDATE client_tokens SET revoked_at=now() WHERE id=$1', [revoked.id]);
+  const revoked = await createBearer(pool, { client_id: 'revoked', scopes: ['memory:read'] });
+  await pool.query('UPDATE client_tokens SET revoked_at=now() WHERE id=$1', [revoked.bearer.id]);
   assert.equal((await request('/v1/memories/core', revoked.token)).status, 401);
 });
 test('发现有效分区与直属数量，分页完整浏览、精度和过滤一致', async () => {
@@ -601,7 +603,7 @@ test('status 统计分区与有效期、版本索引和任务状态，REST 沿�
       assert.equal((await request(`/v1/status${suffix}`)).status, 400);
     }
     assert.equal((await fetch(`${base}/v1/status?namespaces=global`)).status, 401);
-    const writeOnly = await issueToken(pool, 'status-write-only', ['memory:write']);
+    const writeOnly = await createBearer(pool, { client_id: 'status-write-only', scopes: ['memory:write'] });
     assert.equal((await request(`/v1/status?namespaces=${parent}`, writeOnly.token)).status, 403);
     assert.equal((await request(`/v1/status?namespaces=${parent}`, admin)).status, 200);
 
@@ -640,7 +642,8 @@ test('MCP 2026 协议发现和调用保留认证与权限校验', async () => {
   const discovery = (await discovered.json()).result;
   assert.equal(discovery.resultType, 'complete');
   assert(discovery.supportedVersions.includes('2026-07-28'));
-  assert(discovery.instructions.includes('Shared Memory Policy v1'));
+  const policy = await readFile(new URL('../../docs/shared-memory-policy.md', import.meta.url), 'utf8');
+  assert.equal(discovery.instructions, policy.trim());
   const tools = await call('tools/list');
   assert.equal(tools.status, 200);
   assert.equal((await tools.json()).result.tools.length, 12);
@@ -648,6 +651,8 @@ test('MCP 2026 协议发现和调用保留认证与权限校验', async () => {
   assert.equal(result.resultType, 'complete');
   assert(!result.isError);
   assert.equal(JSON.parse(result.content[0].text).database, 'ok');
+  const pkg = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+  assert.equal(JSON.parse(result.content[0].text).version, pkg.version);
   const denied = await call('tools/call', { name: 'memory_write', arguments: fact() });
   assert.equal(denied.status, 403);
   const challenge = denied.headers.get('www-authenticate') ?? '';
@@ -700,11 +705,18 @@ const syntheticEmbedder = (model = 'synthetic-test-only'): Embedder => ({ model:
   embed: async texts => texts.map(() => [1, 0, 0]),
 });
 test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模型集合切换', async () => {
+  function runCli(command: 'reindex' | 'retry') {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.js', import.meta.url)), command], {
+      encoding: 'utf8', timeout: 15000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+  }
   const embedder = syntheticEmbedder();
   const indexer = new Indexer(pool, qdrant, embedder);
   const input = fact('test.vector', 'vector 事实');
   const result = await store.write('test', input); const memory = result.memory as any;
-  await indexer.rebuild();
+  runCli('reindex');
   for (let i = 0; i < 60 && (await pool.query('SELECT 1 FROM index_jobs')).rowCount; i++) await indexer.tick();
   const generation = collectionName(embedder);
   assert.equal((await pool.query('SELECT name FROM index_generations WHERE active')).rows[0]?.name, generation);
@@ -721,11 +733,7 @@ test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模
   assert.equal((await pool.query('SELECT attempts FROM index_jobs WHERE memory_id=$1', [memory.id])).rows[0]?.attempts, 1);
   const restarted = new Indexer(pool, qdrant, embedder);
   await pool.query("UPDATE index_jobs SET attempts=10,failed=true,error_code='index_failed',available_at=now()+interval '1 hour' WHERE memory_id=$1", [memory.id]);
-  const retry = spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'retry'], {
-    env: { ...process.env, DATABASE_URL: connection }, encoding: 'utf8', timeout: 15000,
-  });
-  assert.equal(retry.error, undefined);
-  assert.equal(retry.status, 0, retry.stderr);
+  runCli('retry');
   const job = (await pool.query('SELECT attempts,failed,error_code,available_at<=now() AS ready FROM index_jobs WHERE memory_id=$1', [memory.id])).rows[0];
   assert.deepEqual(job, { attempts: 0, failed: false, error_code: null, ready: true });
   await restarted.tick();
@@ -735,7 +743,6 @@ test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模
   assert.equal(fallback.degraded, true); assert(fallback.memories.some(row => row.id === memory.id));
   const next = syntheticEmbedder('synthetic-test-only-next');
   const switching = new Indexer(pool, qdrant, next);
-  await switching.rebuild();
   await switching.tick();
   assert.equal((await pool.query('SELECT name FROM index_generations WHERE active')).rows[0]?.name, generation);
   for (let i = 0; i < 60 && (await pool.query('SELECT 1 FROM index_jobs')).rowCount; i++) await switching.tick();

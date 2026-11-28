@@ -111,15 +111,16 @@ interface RpcInput {
   method?: unknown;
   params?: { name?: unknown; arguments?: unknown; protocolVersion?: unknown };
 }
-function describeRpc(input: RpcInput | null | undefined, status: number | null, results?: Map<string | number, ToolAudit>) {
-  const method = typeof input?.method === 'string' ? methods.has(input.method) ? input.method : '(other)' : undefined;
-  const name = input?.params?.name;
+function describeRpc(input: RpcInput, status: number | null, result?: ToolAudit) {
+  const method = typeof input.method === 'string' ? methods.has(input.method) ? input.method : '(other)' : undefined;
+  const name = input.params?.name;
   const tool = method === 'tools/call' && typeof name === 'string' ? tools.has(name) ? name : '(other)' : undefined;
-  const id = input?.id;
-  const result = method === 'tools/call' && id !== undefined
-    ? results?.get(id) ?? (status === 200 ? { error: 'tool_rejected' } : undefined) : undefined;
   const { error, ...metrics } = result ?? {};
-  return { method, tool, error, metrics: roundSearchTimings(metrics), input: tool ? describeInput(input?.params?.arguments) : undefined };
+  return {
+    method, tool, metrics: roundSearchTimings(metrics),
+    error: result ? error : method === 'tools/call' && input.id !== undefined && status === 200 ? 'tool_rejected' : undefined,
+    input: tool ? describeInput(input.params?.arguments) : undefined,
+  };
 }
 
 export function auditRequests(pool: Pool): RequestHandler {
@@ -162,12 +163,10 @@ export function auditRequests(pool: Pool): RequestHandler {
       pending++;
       try {
         const identity = (res.locals.identity ?? res.locals.auditToken) as Identity | undefined;
-        const body = (route === '/mcp' ? req.body : undefined) as RpcInput | RpcInput[] | undefined;
-        const results = res.locals.auditToolResults as Map<string | number, ToolAudit> | undefined;
-        const batch = Array.isArray(body) ? body.slice(0, 100).map(item => describeRpc(item, status, results)) : undefined;
-        const rpc = !Array.isArray(body) ? describeRpc(body, status, results) : undefined;
-        const error = res.locals.auditError ?? rpc?.error ?? (batch?.some(item => item.error) ? 'batch_tool_failed' : undefined);
-        const mcpVersion = req.get('mcp-protocol-version') ?? (!Array.isArray(body) ? body?.params?.protocolVersion : undefined);
+        const body: RpcInput | undefined = route === '/mcp' && req.body && !Array.isArray(req.body) ? req.body : undefined;
+        const rpc = body && describeRpc(body, status, res.locals.auditToolResult);
+        const error = res.locals.auditError ?? rpc?.error;
+        const mcpVersion = req.get('mcp-protocol-version') ?? body?.params?.protocolVersion;
         const details = {
           source_ip: sourceIp,
           ...rpc?.metrics,
@@ -181,15 +180,13 @@ export function auditRequests(pool: Pool): RequestHandler {
           request_bytes: byteLength(req.get('content-length')),
           response_bytes: byteLength(res.getHeader('content-length')),
           error,
-          rpc_batch: batch?.map(({ metrics, ...call }) => ({ ...call, ...metrics })),
-          rpc_batch_size: Array.isArray(body) ? body.length : undefined,
           input: channel === 'rest' && route !== '(unmatched)' ? describeInput(req.method === 'GET' || req.method === 'HEAD' ? req.query : req.body)
             : rpc?.input,
         };
         await pool.query(`INSERT INTO request_audit(request_id,started_at,channel,route,method,status,duration_ms,client_id,token_id,rpc_method,tool,outcome,details)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
         [requestId, started, channel, route, req.method, status, duration, identity?.clientId, identity?.tokenId,
-          batch ? '(batch)' : rpc?.method, rpc?.tool, !finished ? 'disconnected' : (status ?? 0) >= 400 || error ? 'error' : 'success', details]);
+          rpc?.method, rpc?.tool, !finished ? 'disconnected' : (status ?? 0) >= 400 || error ? 'error' : 'success', details]);
       } catch { warn(); }
       finally { pending--; }
     }

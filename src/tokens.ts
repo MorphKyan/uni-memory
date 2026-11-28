@@ -19,7 +19,7 @@ const edit = settings.extend({
 const columns = 'id,client_id,scopes,expires_at,revoked_at,version';
 const generate = () => randomBytes(32).toString('base64url');
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
-export interface BearerRecord {
+interface BearerRecord {
   id: string;
   client_id: string;
   scopes: string[];
@@ -35,10 +35,6 @@ export async function createBearer(pool: Pool, input: unknown) {
     VALUES($1,$2,$3,$4,now()+$5*interval '1 day') RETURNING ${columns}`,
   [randomUUID(), client_id, hash(token), [...new Set(scopes)], days]);
   return { bearer: rows[0]!, token };
-}
-export async function issueToken(pool: Pool, clientId: string, scopes: string[], days = 90) {
-  const { bearer, token } = await createBearer(pool, { client_id: clientId, scopes, days });
-  return { id: bearer.id, token };
 }
 export async function listBearers(pool: Pool) {
   return (await pool.query<BearerRecord>(`SELECT ${columns} FROM client_tokens ORDER BY expires_at,id`)).rows;

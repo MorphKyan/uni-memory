@@ -16,7 +16,7 @@ const messages: Record<string, string> = {
 };
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, public data: unknown, public retryAfter: number) {
+  constructor(public status: number, code: string, public data: unknown, public retryAfter: number) {
     super(messages[code] ?? (status === 409 ? '当前内容已变化，请核对最新版本。' : `操作未完成（HTTP ${status}）。`));
   }
 }

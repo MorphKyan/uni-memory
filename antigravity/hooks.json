@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node ./scripts/uni-memory-context.cjs",
+        "command": "node ./scripts/uni-memory-context.cjs --antigravity",
         "timeout": 3
       }
     ]

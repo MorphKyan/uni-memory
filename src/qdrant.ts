@@ -23,7 +23,6 @@ export class Qdrant {
       if (!(error instanceof Error) || error.message !== 'qdrant_404') throw error;
       await this.request(`/collections/${name}`, 'PUT', { vectors: { size: dimensions, distance: 'Cosine' } });
     }
-    if (payloadSchema.verification) await this.request(`/collections/${name}/index/verification?wait=true`, 'DELETE');
     for (const field of ['namespace', 'namespace_paths', 'tags', 'device_tags', 'type']) {
       if (!payloadSchema[field]) await this.request(`/collections/${name}/index?wait=true`, 'PUT', { field_name: field, field_schema: 'keyword' });
     }

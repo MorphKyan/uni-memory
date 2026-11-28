@@ -10,12 +10,6 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const install = (home: string, ...args: string[]) => execFileSync(process.execPath,
   [join(root, 'scripts/install-memory-policy.mjs'), '--client', 'antigravity', '--home', home, ...args], { stdio: 'pipe' });
 
-test('Antigravity Skill 与通用共享记忆 Skill 保持一致并包含完整策略', async () => {
-  const sharedSkill = (await readFile(join(root, 'skills/shared-memory/SKILL.md'), 'utf8')).replace(/\r\n/g, '\n');
-  const agSkill = (await readFile(join(root, 'antigravity/skills/shared-memory/SKILL.md'), 'utf8')).replace(/\r\n/g, '\n');
-  assert.equal(agSkill, sharedSkill);
-});
-
 test('Antigravity 独立安装保留其他 Hook、使用 SessionStart 与 injectSteps，且关闭只移除自身', async () => {
   const home = await mkdtemp(join(tmpdir(), 'ag-hooks '));
   try {
@@ -23,6 +17,8 @@ test('Antigravity 独立安装保留其他 Hook、使用 SessionStart 与 inject
     const otherHook = { PostToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: 'echo lint' }] }] };
     await writeFile(hooksPath, JSON.stringify({ 'my-linter': otherHook }));
     install(home, '--hooks', 'on');
+    assert.equal(await readFile(join(home, 'skills/shared-memory/SKILL.md'), 'utf8'),
+      await readFile(join(root, 'skills/shared-memory/SKILL.md'), 'utf8'));
     const first = await readFile(hooksPath, 'utf8');
     install(home, '--hooks', 'on');
     assert.equal(await readFile(hooksPath, 'utf8'), first);
@@ -91,6 +87,8 @@ test('Antigravity 原生插件打包符合规范并支持可选 mcp_config.json'
     assert.equal(manifest.logo, 'assets/logo.svg');
     await access(join(output, 'assets/logo.svg'));
     await access(join(output, 'README.md'));
+    assert.equal(await readFile(join(output, 'skills/shared-memory/SKILL.md'), 'utf8'),
+      await readFile(join(root, 'skills/shared-memory/SKILL.md'), 'utf8'));
     await assert.rejects(access(join(output, 'mcp_config.json')));
 
     const rule = await readFile(join(output, 'rules/AGENTS.md'), 'utf8');
@@ -100,7 +98,7 @@ test('Antigravity 原生插件打包符合规范并支持可选 mcp_config.json'
     const hooks = JSON.parse(await readFile(join(output, 'hooks.json'), 'utf8'));
     assert.deepEqual(Object.keys(hooks), ['uni-memory-context']);
     assert.deepEqual(Object.keys(hooks['uni-memory-context']), ['SessionStart']);
-    assert.equal(hooks['uni-memory-context'].SessionStart[0].command, 'node ./scripts/uni-memory-context.cjs');
+    assert.equal(hooks['uni-memory-context'].SessionStart[0].command, 'node ./scripts/uni-memory-context.cjs --antigravity');
 
     const executed = spawnSync(hooks['uni-memory-context'].SessionStart[0].command, {
       cwd: output,

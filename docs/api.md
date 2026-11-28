@@ -15,7 +15,7 @@
 | `GET /v1/status?namespaces=global` | memory:read | memory_status |
 | `GET /v1/tasks` | memory:admin | 不对模型暴露管理工具 |
 
-MCP 使用无状态 Streamable HTTP，`POST /mcp` 返回 JSON；未启用独立 GET SSE 通道，GET/DELETE 返回 405。SDK 客户端以 tools/list、tools/call 使用工具。
+MCP 使用无状态 Streamable HTTP。每次 `POST /mcp` 提交一条 JSON-RPC 消息，批量数组返回 HTTP 400。GET 和 DELETE 返回 405。SDK 客户端以 tools/list、tools/call 使用工具。
 
 无有效令牌返回 HTTP `401` 和 Bearer 质询，OAuth 启用时质询包含受保护资源元数据 URL。REST 与 MCP 单次工具调用缺少权限时，返回 HTTP `403` 和 `WWW-Authenticate`，包含 `error="insufficient_scope"` 与本次调用需要的 `scope`。
 

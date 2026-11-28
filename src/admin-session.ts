@@ -16,7 +16,7 @@ const loginInput = z.object({
   username: z.string().min(1).max(80), password: z.string().min(1).max(1024), code: z.string().regex(/^\d{6}$/),
 }).strict();
 
-export const adminIdentity = { clientId: 'web-admin', scopes: ['memory:admin'] };
+const adminIdentity = { clientId: 'web-admin', scopes: ['memory:admin'] };
 
 function cookieHash(req: Request) {
   const value = /(?:^|;\s*)__Secure-uni-memory-admin=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1];

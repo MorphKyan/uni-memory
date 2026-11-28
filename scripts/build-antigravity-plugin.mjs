@@ -56,13 +56,13 @@ await writeFile(join(output, 'plugin.json'), json(manifest), 'utf8');
 await cp(join(root, 'antigravity/README.md'), join(output, 'README.md'));
 await cp(join(root, 'antigravity/assets/logo.svg'), join(output, 'assets/logo.svg'));
 await writeFile(join(output, 'rules/AGENTS.md'), `${policy}\n`, 'utf8');
-await cp(join(root, 'antigravity/skills/shared-memory/SKILL.md'), join(output, 'skills/shared-memory/SKILL.md'));
+await cp(join(root, 'skills/shared-memory/SKILL.md'), join(output, 'skills/shared-memory/SKILL.md'));
 
 if (hookMode === 'on') {
   await mkdir(join(output, 'scripts'), { recursive: true });
   await cp(join(root, 'antigravity/hooks.json'), join(output, 'hooks.json'));
   const scriptDest = join(output, 'scripts/uni-memory-context.cjs');
-  await cp(join(root, 'antigravity/scripts/uni-memory-context.cjs'), scriptDest);
+  await cp(join(root, 'hooks/uni-memory-context.cjs'), scriptDest);
   if (process.platform !== 'win32') await chmod(scriptDest, 0o755);
 }
 

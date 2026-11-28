@@ -1,31 +1,34 @@
 import { performance } from 'node:perf_hooks';
+import { readFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { appVersion } from './config.js';
 import { AppError, memorySelector, writeSchema, deleteSchema, searchSchema, namespacesSchema, listSchema } from './validation.js';
 import { hasScope, requireScope, type Identity } from './auth.js';
 import type { Store } from './store.js';
 import type { Search } from './search.js';
 import { scopeSchema } from './scope.js';
-import { sharedMemoryPolicy } from './policy.js';
 import type { MemoryStatus } from './status.js';
 import { summarizeMemoryResult, type ToolAudit } from './audit.js';
 import { type Journal, journalEventsSchema, journalReadSchema, journalWriteSchema } from './journal.js';
 
-export function createMcpServer(store: Store, search: Search, status: MemoryStatus, journal: Journal, identity: Identity, challengeScopes: boolean, audit?: (id: string | number, result: ToolAudit) => void) {
-  const server = new McpServer({ name: 'uni-memory', version: '0.3.2' }, {
+const sharedMemoryPolicy = readFileSync(new URL('../../docs/shared-memory-policy.md', import.meta.url), 'utf8').trim();
+
+export function createMcpServer(store: Store, search: Search, status: MemoryStatus, journal: Journal, identity: Identity, audit: (result: ToolAudit) => void) {
+  const server = new McpServer({ name: 'uni-memory', version: appVersion }, {
     instructions: sharedMemoryPolicy,
   });
   function tool(name: string, description: string, schema: z.ZodType, scope: string, run: (input: unknown, metrics: ToolAudit) => Promise<unknown>) {
     server.registerTool(name, {
       description, inputSchema: schema,
       annotations: { readOnlyHint: scope === 'memory:read', destructiveHint: name === 'memory_delete', idempotentHint: true, openWorldHint: false },
-      scopeChallenge: ({ request }) => {
-        if (!challengeScopes || hasScope(identity, scope)) return;
-        audit?.(request.id, { error: 'insufficient_scope' });
+      scopeChallenge: () => {
+        if (hasScope(identity, scope)) return;
+        audit({ error: 'insufficient_scope' });
         return { scopes: [scope] };
       },
       _meta: { securitySchemes: [{ type: 'oauth2', scopes: [scope] }] },
-    }, async (input, context) => {
+    }, async input => {
       const started = performance.now();
       const metrics: ToolAudit = {};
       try {
@@ -40,7 +43,7 @@ export function createMcpServer(store: Store, search: Search, status: MemoryStat
         return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: code }) }] };
       } finally {
         metrics.tool_duration_ms = Math.round(performance.now() - started);
-        audit?.(context.mcpReq.id, metrics);
+        audit(metrics);
       }
     });
   }

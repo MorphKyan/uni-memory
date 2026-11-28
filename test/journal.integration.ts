@@ -11,7 +11,7 @@ import { migrate, readMigrations } from '../src/migrations.js';
 import { Qdrant } from '../src/qdrant.js';
 import { Search } from '../src/search.js';
 import { Store } from '../src/store.js';
-import { issueToken } from '../src/tokens.js';
+import { createBearer } from '../src/tokens.js';
 
 test('日记经 REST 与 MCP 跨天关联、幂等写入和更正，浏览页独立提供', async t => {
   const connection = process.env.DATABASE_URL;
@@ -38,8 +38,8 @@ test('日记经 REST 与 MCP 跨天关联、幂等写入和更正，浏览页独
   const qdrant = new Qdrant(cfg);
   const store = new Store(pool);
   server.on('request', createApp({ cfg, qdrant, store, search: new Search(store, qdrant) }));
-  const writer = (await issueToken(pool, 'journal-writer', ['memory:read', 'memory:write'])).token;
-  const reader = (await issueToken(pool, 'journal-reader', ['memory:read'])).token;
+  const writer = (await createBearer(pool, { client_id: 'journal-writer', scopes: ['memory:read', 'memory:write'] })).token;
+  const reader = (await createBearer(pool, { client_id: 'journal-reader', scopes: ['memory:read'] })).token;
   function post(path: string, input: unknown, token?: string) {
     return fetch(base + '/v1/journal/' + path, {
       method: 'POST', headers: {

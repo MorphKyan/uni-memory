@@ -2,6 +2,7 @@ import { collectionName, type Embedder } from './embedding.js';
 import type { Qdrant } from './qdrant.js';
 import { scopeSchema } from './scope.js';
 import type { Store } from './store.js';
+import { appVersion } from './config.js';
 
 export class MemoryStatus {
   constructor(private store: Store, private qdrant: Qdrant, private embedder?: Embedder) {}
@@ -23,7 +24,7 @@ export class MemoryStatus {
     return {
       status: !statistics ? 'unavailable' : hybrid && statistics.index.queued === 0
         && statistics.index.failed === 0 && statistics.index.indexed === statistics.index.total ? 'ok' : 'degraded',
-      checked_at: new Date().toISOString(), version: '0.3.2', uptime_seconds: Math.floor(process.uptime()),
+      checked_at: new Date().toISOString(), version: appVersion, uptime_seconds: Math.floor(process.uptime()),
       scope, database: statistics ? 'ok' : 'unavailable', qdrant: vectors.status === 'fulfilled' ? 'ok' : 'unavailable',
       memories: statistics?.memories ?? null, embedding,
       index: statistics ? { ...statistics.index, target_generation: generation, collection_exists: collectionExists } : null,

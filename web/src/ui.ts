@@ -1,10 +1,7 @@
-import { clsx, type ClassValue } from 'clsx';
-import { twMerge } from 'tailwind-merge';
-
-export const cn = (...values: ClassValue[]) => twMerge(clsx(values));
+const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 
 export function dateLabel(value: string | null) {
-  return value ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : '—';
+  return value ? dateFormat.format(new Date(value)) : '—';
 }
 
 export function dateInput(value: string | null) {
