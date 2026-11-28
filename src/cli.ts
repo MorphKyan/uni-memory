@@ -8,6 +8,7 @@ import { Qdrant } from './qdrant.js';
 import { organize } from './organize.js';
 import { AppError } from './validation.js';
 import { listOAuthGrants, revokeOAuthGrant } from './oauth-grants.js';
+import { Journal } from './journal.js';
 
 const [command, ...args] = process.argv.slice(2);
 const pool = createPool(process.env.DATABASE_URL);
@@ -42,6 +43,10 @@ try {
     case 'audit-list':
       console.log(JSON.stringify(await readAudit(pool, Object.fromEntries(new URLSearchParams(args[0]))), null, 2));
       break;
+    case 'journal-read':
+      console.log(JSON.stringify(await new Journal(pool).read(JSON.parse(args[0] ?? '{}')), null, 2)); break;
+    case 'journal-events':
+      console.log(JSON.stringify(await new Journal(pool).events(JSON.parse(args[0] ?? '{}')), null, 2)); break;
     case 'reindex': await new Indexer(pool, new Qdrant(cfg)).rebuild(); console.log('已登记全量重建任务'); break;
     case 'reset-index': {
       if (args[0] !== '--confirm') throw new Error('reset-index 必须显式 --confirm，且应用主进程须停止');
@@ -71,7 +76,7 @@ try {
       if (args.shift() !== '--allow-external') throw new Error('整理需显式提供 --allow-external 及记忆 ID');
       console.log(JSON.stringify(await organize(new Store(pool), cfg, args), null, 2)); break;
     default:
-      console.error('支持 token-create/token-list/token-edit/token-rotate/token-revoke/oauth-list/oauth-revoke/audit-list/reindex/reset-index/retry/tasks/organize');
+      console.error('支持 token-create/token-list/token-edit/token-rotate/token-revoke/oauth-list/oauth-revoke/audit-list/journal-read/journal-events/reindex/reset-index/retry/tasks/organize');
       process.exitCode = 1;
   }
 } catch (error) {

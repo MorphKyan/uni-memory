@@ -9,7 +9,7 @@
   "scripts": {
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "node node_modules/typescript-native/bin/tsc -p tsconfig.json && npm run build:web",
-    "build:web": "npm run check:web && vite build --config web/vite.config.ts",
+    "build:web": "npm run check:web && vite build --config web/vite.config.ts && vite build --config web/vite.config.ts --mode journal",
     "check:web": "node scripts/check-web.cjs --noEmit -p web/tsconfig.json",
     "admin:setup": "node dist/src/admin-setup.js",
     "test": "npm run build && node --test dist/test/*.test.js",

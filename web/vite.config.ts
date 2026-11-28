@@ -3,9 +3,12 @@ import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import tailwindcss from '@tailwindcss/vite';
 
-export default defineConfig({
-  root: fileURLToPath(new URL('.', import.meta.url)),
-  base: '/admin/',
-  plugins: [vue(), tailwindcss()],
-  build: { outDir: '../dist/web', emptyOutDir: true },
+export default defineConfig(({ mode }) => {
+  const journal = mode === 'journal';
+  return {
+    root: fileURLToPath(new URL(journal ? './journal/' : '.', import.meta.url)),
+    base: journal ? '/journal/' : '/admin/',
+    plugins: journal ? [vue()] : [vue(), tailwindcss()],
+    build: { outDir: journal ? '../../dist/web/journal' : '../dist/web', emptyOutDir: true },
+  };
 });

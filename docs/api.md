@@ -150,3 +150,16 @@ embedding.state 为 `disabled`（未配置 Worker）、`unloaded`（尚未使用
 REST 错误使用 `{error:CODE}`；MCP 工具错误使用 `isError:true` 与 JSON 文本。错误不返回 SQL、凭据、事实正文或上游原始响应。请求体上限 32 KiB；Host/Origin 不匹配拒绝；服务默认每来源 IP 每分钟 120 请求，授权端点 30，交互提交 10。服务只信任配置的代理网段，不信任任意转发头。
 
 核实状态字段已移除。升级执行 0003_remove_verification.sql，当前事实、历史快照及幂等返回移除该属性，其余正文、来源和版本保留，索引重新登记。旧客户端须同步更新规则并重新发现 MCP schema，去除写入与查询中的 verification 字段。长期价值由客户端按共享策略判断，服务端保留结构校验、凭据检测和版本冲突检查。
+## 日记
+
+日记按 Asia/Shanghai 的发生日期读写。事件可跨天关联多条记录，主题及代码库 ID 可选。REST 以 JSON 请求体提交参数。
+
+| MCP | REST | 权限 | 参数 |
+| --- | --- | --- | --- |
+| `journal_read` | `POST /v1/journal/records/search` | `memory:read` | 至少一个 `day`、`event_id`、`record_id` 或 `query`。可同时使用。 |
+| `journal_events` | `POST /v1/journal/events/search` | `memory:read` | `query` 可选，匹配事件名、主题或代码库 ID。 |
+| `journal_write` | `POST /v1/journal/records` | `memory:write` | `occurred_on`、`content`、`idempotency_key` 必填。`occurred_time` 为可选的 `HH:MM`。 |
+
+创建记录时用 `event_id` 关联已知事件，或用 `event: { title, theme?, repo_id? }` 同时创建事件。两者均省略时记录可以独立存在。更正时加上记录 `id` 和 `expected_version`，提交完整的日期、时间和摘要。省略事件参数保留原关联，指定 `event_id: null` 清除关联。版本变化返回冲突，重新读取并核对后再提交。每次操作使用新的 UUID 作为 `idempotency_key`，同一操作的网络重试复用原键。
+
+读取结果为 `records` 或 `events` 和 `next_cursor`，按日期倒序。分页可传 `limit` 和 `cursor`，翻页时保持过滤条件一致。部署侧 CLI 支持 `journal-read`、`journal-events`，参数为对应查询的单个 JSON 对象。

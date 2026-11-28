@@ -12,7 +12,7 @@ for (const folder of ['.codex-plugin', '.claude-plugin']) {
   await mkdir(join(output, folder));
   await writeFile(join(output, folder, 'plugin.json'), JSON.stringify({
     name: 'uni-memory', version: pkg.version,
-    description: '共享长期记忆规则、Skill 与会话／子 Agent 启动 Hook。MCP 连接须另行配置。',
+    description: '共享长期记忆与日记规则、Skill 和会话／子 Agent 启动 Hook。MCP 连接须另行配置。',
     skills: './skills/', hooks: './hooks/hooks.json',
   }, null, 2) + '\n');
 }

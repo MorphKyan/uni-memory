@@ -1,4 +1,5 @@
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
+import { fileURLToPath } from 'node:url';
 import { hostHeaderValidation } from '@modelcontextprotocol/express';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { createMcpHandler } from '@modelcontextprotocol/server';
@@ -16,6 +17,7 @@ import type { Embedder } from './embedding.js';
 import { MemoryStatus } from './status.js';
 import { auditRequests, summarizeMemoryResult, type MemoryAudit, type ToolAudit } from './audit.js';
 import { adminRouter } from './admin.js';
+import { Journal } from './journal.js';
 
 interface Services { store: Store; search: Search; qdrant: Qdrant; cfg: Config; provider?: Provider; embedder?: Embedder }
 export function rateLimit(limit: number, windowMs = 60000): RequestHandler {
@@ -43,6 +45,7 @@ export function createApp(services: Services) {
   const metadataPath = '/.well-known/oauth-protected-resource/mcp';
   const metadataUrl = provider && new URL(metadataPath, cfg.publicUrl).href;
   const status = new MemoryStatus(store, qdrant, services.embedder);
+  const journal = new Journal(store.pool);
   app.disable('x-powered-by');
   app.set('query parser', 'simple');
   if (cfg.trustProxy.length) app.set('trust proxy', cfg.trustProxy);
@@ -127,13 +130,25 @@ export function createApp(services: Services) {
   memoryRoutes.get('/tasks', scope('memory:admin'), async (_req, res) => {
     res.json((await store.pool.query('SELECT memory_id,attempts,failed,available_at,error_code FROM index_jobs ORDER BY available_at LIMIT 100')).rows);
   });
+  memoryRoutes.post('/journal/records/search', scope('memory:read'), async (req, res) => { res.json(await journal.read(req.body)); });
+  memoryRoutes.post('/journal/events/search', scope('memory:read'), async (req, res) => { res.json(await journal.events(req.body)); });
+  memoryRoutes.post('/journal/records', scope('memory:write'), async (req, res) => { res.json(await journal.write(req.body)); });
   app.use('/v1', memoryRoutes);
   if (cfg.adminEnabled) app.use('/admin', adminRouter(cfg, store.pool, memoryRoutes));
+  const journalWeb = express.Router();
+  journalWeb.use((_req, res, next) => {
+    res.setHeader('Content-Security-Policy',
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    next();
+  });
+  journalWeb.use('/assets', express.static(fileURLToPath(new URL('../web/journal/assets/', import.meta.url)), { index: false, redirect: false }));
+  journalWeb.get('/', (_req, res) => { res.sendFile(fileURLToPath(new URL('../web/journal/index.html', import.meta.url))); });
+  app.use('/journal', journalWeb);
   app.post('/mcp', async (req, res) => {
     const results = new Map<string | number, ToolAudit>();
     res.locals.auditToolResults = results;
     // 旧版批量请求仍可逐条返回工具结果，现代单请求使用 HTTP 权限质询。
-    const handler = createMcpHandler(() => createMcpServer(store, search, status, res.locals.identity, !Array.isArray(req.body), (id, result) => results.set(id, result)));
+    const handler = createMcpHandler(() => createMcpServer(store, search, status, journal, res.locals.identity, !Array.isArray(req.body), (id, result) => results.set(id, result)));
     try {
       const work = toNodeHandler(handler)(req, res, req.body);
       res.locals.auditWork = work;

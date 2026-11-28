@@ -628,7 +628,7 @@ test('status 统计分区与有效期、版本索引和任务状态，REST 沿�
   }
 });
 
-test('MCP 2026 协议发现、九工具和调用保留认证与权限校验', async () => {
+test('MCP 2026 协议发现和调用保留认证与权限校验', async () => {
   const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} };
   const call = (method: string, params: { name?: string; arguments?: unknown } = {}, token = reader) => request('/mcp', token,
     { jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: meta } },
@@ -643,7 +643,7 @@ test('MCP 2026 协议发现、九工具和调用保留认证与权限校验', as
   assert(discovery.instructions.includes('Shared Memory Policy v1'));
   const tools = await call('tools/list');
   assert.equal(tools.status, 200);
-  assert.equal((await tools.json()).result.tools.length, 9);
+  assert.equal((await tools.json()).result.tools.length, 12);
   const result = (await (await call('tools/call', { name: 'memory_status', arguments: { namespaces: ['global'] } })).json()).result;
   assert.equal(result.resultType, 'complete');
   assert(!result.isError);
@@ -655,12 +655,12 @@ test('MCP 2026 协议发现、九工具和调用保留认证与权限校验', as
   assert.match(challenge, /scope="memory:write"/);
 });
 
-test('SDK 客户端完成 MCP 握手、九个工具发现、读写及工具权限', async () => {
+test('SDK 客户端完成 MCP 握手、工具发现、读写及工具权限', async () => {
   for (const token of [writer, reader]) {
     const client = new Client({ name: 'synthetic-client', version: '1' });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
-      const list = await client.listTools(); assert.equal(list.tools.length, 9);
+      const list = await client.listTools(); assert.equal(list.tools.length, 12);
       assert(list.tools.some(t => t.name === 'memory_context'));
       assert(!list.tools.some(t => t.name === ['memory', 'core'].join('_')));
       assert(client.getInstructions()?.includes('Shared Memory Policy v1'));

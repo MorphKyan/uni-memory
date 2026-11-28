@@ -10,7 +10,7 @@
       "interface": {
         "displayName": "共享记忆",
         "shortDescription": "跨聊天检索与保存长期事实和偏好",
-        "longDescription": "连接个人 uni-memory 服务，按 Shared Memory Policy v1 维护长期记忆。仅保存有长期价值的事实，不保存完整对话或凭据。自动调用由 ChatGPT 执行，受账号权限和工具确认设置约束。",
+        "longDescription": "连接个人 uni-memory 服务，按 Shared Memory Policy v1 维护长期记忆与日记。支持按日期或事件回忆，不保存完整对话或凭据。自动调用由 ChatGPT 执行，受账号权限和工具确认设置约束。",
         "developerName": "MorphKyan",
         "category": "Productivity",
         "capabilities": ["Read", "Write"]

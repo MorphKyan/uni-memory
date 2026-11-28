@@ -2,6 +2,12 @@
 
 uni-memory 使用 Streamable HTTP MCP。客户端配置指向服务的 `/mcp` 路径，可使用 Bearer Token 或 OAuth 授权码与 PKCE 认证。
 
+## 日记
+
+更新客户端的 Skill 或规则后重新加载 MCP 工具。接入的客户端按规则主动调用 `journal_write`，用 `journal_read` 和 `journal_events` 回忆并核对历史。自动记录依赖宿主允许模型调用工具及客户端的写权限。安装产物、工具发现和实际自动调用应分别验证。启动 Hook 继续负责注入规则。
+
+前端 `/journal/` 使用读取令牌，可以按天或按事件浏览。客户端需要引用具体记录时，可链接到同一服务的 `/journal/?record=记录UUID`。
+
 ## Bearer Token 与 OAuth 基础
 
 为每个客户端生成独立令牌：
