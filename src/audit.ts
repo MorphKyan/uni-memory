@@ -11,6 +11,7 @@ const routes = new Set([
   '/', '/healthz', '/readyz', '/mcp',
   '/v1/memories', '/v1/memories/core', '/v1/memories/search', '/v1/memories/history',
   '/v1/memories/list', '/v1/memories/delete', '/v1/status', '/v1/namespaces', '/v1/tasks',
+  '/v1/journal/records', '/v1/journal/records/search', '/v1/journal/events/search',
   '/oauth/auth', '/oauth/token', '/oauth/token/revocation', '/oauth/jwks', '/oauth/.well-known/oauth-authorization-server',
   '/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp',
   '/.well-known/oauth-authorization-server', '/.well-known/oauth-authorization-server/oauth',
@@ -19,7 +20,8 @@ const routes = new Set([
 const methods = new Set(['server/discover', 'initialize', 'notifications/initialized', 'notifications/cancelled',
   'ping', 'tools/list', 'tools/call', 'resources/list', 'resources/read', 'prompts/list', 'prompts/get']);
 const tools = new Set(['memory_search', 'memory_get', 'memory_write', 'memory_history', 'memory_delete',
-  'memory_context', 'memory_namespaces', 'memory_list', 'memory_status']);
+  'memory_context', 'memory_namespaces', 'memory_list', 'memory_status',
+  'journal_read', 'journal_events', 'journal_write']);
 const channels = ['rest', 'mcp', 'oauth', 'admin', 'other'] as const;
 const outcomes = ['success', 'error', 'disconnected'] as const;
 
@@ -133,7 +135,8 @@ export function auditRequests(pool: Pool): RequestHandler {
   }
   return (req, res, next) => {
     const path = req.path.replace(/\/$/, '').toLowerCase() || '/';
-    if (/^\/admin(?:\/(?!api(?:\/|$)).*)?$/.test(path) || path === '/admin/api/session' || path === '/admin/api/audit') {
+    if (/^\/journal(?:\/|$)/.test(path) || /^\/admin(?:\/(?!api(?:\/|$)).*)?$/.test(path)
+      || path === '/admin/api/session' || path === '/admin/api/audit') {
       next();
       return;
     }

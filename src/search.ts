@@ -3,7 +3,7 @@ import { searchSchema } from './validation.js';
 import type { SearchTimings } from './audit.js';
 import type { Store, Memory } from './store.js';
 import { visible } from './store.js';
-import type { Embedder } from './embedding.js';
+import { collectionName, type Embedder } from './embedding.js';
 import type { Qdrant } from './qdrant.js';
 import { scopeSql } from './scope.js';
 
@@ -35,14 +35,18 @@ export class Search {
     const embedder = this.embedder;
     if (embedder) {
       try {
-        const generation = (await measure('postgresql', () => this.store.pool.query('SELECT name,model,dtype FROM index_generations WHERE active'))).rows[0];
-        if (!generation || generation.model !== embedder.model || generation.dtype !== embedder.dtype) throw new Error('index_not_ready');
+        const generation = collectionName(embedder);
+        const active = await measure('postgresql', () => this.store.pool.query(
+          'SELECT 1 FROM index_generations WHERE active AND name=$1', [generation]));
+        if (!active.rowCount) throw new Error('index_not_ready');
         let timer: NodeJS.Timeout | undefined;
         const vectors = await measure('embedding', () => Promise.race([
           embedder.embed([data.query], true),
           new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('vector_timeout')), 5000); }),
         ]).finally(() => clearTimeout(timer)));
-        vectorHits = await measure('qdrant', () => this.qdrant.search(generation.name, vectors[0]!, 100, data));
+        const vector = vectors[0];
+        if (!vector) throw new Error('invalid_embedding_dimensions');
+        vectorHits = await measure('qdrant', () => this.qdrant.search(generation, vector, 100, data));
       } catch { degraded = true; reason = 'vector_unavailable'; }
     }
     const candidates = [...new Set([...lexical.map(row => row.id), ...vectorHits.map(row => row.id)])];

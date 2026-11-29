@@ -85,11 +85,7 @@ async function load(append = false) {
     });
     if (controller.signal.aborted) return;
     if (response.status === 401 || response.status === 403) {
-      token.value = '';
-      unlocked.value = false;
-      records.value = [];
-      events.value = [];
-      error.value = response.status === 403 ? '请使用具有 memory:read 权限的令牌。' : '令牌无效或已过期。';
+      lock(response.status === 403 ? '请使用具有 memory:read 权限的令牌。' : '令牌无效或已过期。');
       return;
     }
     if (!response.ok) throw new Error('journal request failed');
@@ -102,7 +98,10 @@ async function load(append = false) {
   } catch {
     if (!controller.signal.aborted) error.value = '暂时无法读取日记，请重试。';
   } finally {
-    if (!controller.signal.aborted) loading.value = false;
+    if (request === controller) {
+      request = undefined;
+      loading.value = false;
+    }
   }
 }
 
@@ -112,12 +111,13 @@ function unlock() {
   if (token.value) void load();
 }
 
-function lock() {
+function lock(message = '') {
   request?.abort();
+  request = undefined;
   token.value = '';
   unlocked.value = false;
   loading.value = false;
-  error.value = '';
+  error.value = message;
   records.value = [];
   events.value = [];
   cursor.value = null;
@@ -140,7 +140,7 @@ watch(() => route.fullPath, () => { if (token.value) void load(); });
         <span class="mark"><BookOpen :size="19" aria-hidden="true" /></span>
         <span>uni-memory <span class="brand-divider">/</span> <span class="brand-section">日记</span></span>
       </RouterLink>
-      <button v-if="unlocked" class="button quiet" type="button" @click="lock">
+      <button v-if="unlocked" class="button quiet" type="button" @click="lock()">
         <LogOut :size="16" aria-hidden="true" /> 锁定
       </button>
     </div>

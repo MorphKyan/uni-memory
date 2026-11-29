@@ -25,21 +25,28 @@ export class Indexer {
     try {
       locked = (await client.query('SELECT pg_try_advisory_lock(170041,2) AS locked')).rows[0].locked;
       if (!locked) return;
-      const generation = this.embedder ? collectionName(this.embedder) : undefined;
-      if (this.embedder) {
+      const embedder = this.embedder;
+      const generation = embedder && collectionName(embedder);
+      let collectionReady = false;
+      if (embedder) {
         await client.query(`WITH generation AS (
           INSERT INTO index_generations(name,model,dtype,dimensions) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING name
         ) INSERT INTO index_jobs(memory_id) SELECT id FROM memories WHERE EXISTS (SELECT 1 FROM generation)
           ON CONFLICT(memory_id) DO UPDATE SET attempts=0,failed=false,error_code=NULL,available_at=now()`,
-        [generation, this.embedder.model, this.embedder.dtype, this.embedder.dimensions]);
+        [generation, embedder.model, embedder.dtype, embedder.dimensions]);
       }
       const jobs = (await client.query(`SELECT j.memory_id FROM index_jobs j JOIN memories m ON m.id=j.memory_id
-        WHERE NOT j.failed AND j.available_at<=now() AND ($1::boolean OR m.deleted_at IS NOT NULL) ORDER BY j.available_at LIMIT 1`, [!!this.embedder])).rows;
+        WHERE NOT j.failed AND j.available_at<=now() AND ($1::boolean OR m.deleted_at IS NOT NULL) ORDER BY j.available_at LIMIT 1`, [!!embedder])).rows;
       for (const job of jobs) {
         try {
           const snapshot = (await client.query<Memory>('SELECT * FROM memories WHERE id=$1', [job.memory_id])).rows[0]!;
-          if (!snapshot.deleted_at && generation) await this.qdrant.ensure(generation, this.embedder!.dimensions);
-          const vector = !snapshot.deleted_at && this.embedder ? (await this.embedder.embed([snapshot.content]))[0] : undefined;
+          let vector: number[] | undefined;
+          if (!snapshot.deleted_at && generation && embedder) {
+            await this.qdrant.ensure(generation, embedder.dimensions);
+            collectionReady = true;
+            [vector] = await embedder.embed([snapshot.content]);
+            if (!vector) throw new Error('invalid_embedding_dimensions');
+          }
           await client.query('BEGIN'); inTransaction = true;
           const latest = (await client.query<Memory>('SELECT * FROM memories WHERE id=$1 FOR UPDATE', [job.memory_id])).rows[0]!;
           if (snapshot.version !== latest.version) { await client.query('ROLLBACK'); inTransaction = false; continue; }
@@ -59,12 +66,19 @@ export class Indexer {
             available_at=now()+least(3600,power(2,attempts+1)) * interval '1 second',error_code='index_failed' WHERE memory_id=$1`, [job.memory_id]);
         }
       }
-      if (generation) {
-        await this.qdrant.ensure(generation, this.embedder!.dimensions);
+      if (generation && embedder) {
+        if (!collectionReady) await this.qdrant.ensure(generation, embedder.dimensions);
+        const active = await client.query('SELECT 1 FROM index_generations WHERE active AND name=$1', [generation]);
+        if (active.rowCount) return;
         await client.query('BEGIN'); inTransaction = true;
         await client.query('LOCK TABLE memories IN SHARE MODE');
-        const missing = (await client.query(`SELECT 1 FROM memories m LEFT JOIN index_entries e ON e.memory_id=m.id AND e.generation=$1
-          WHERE m.deleted_at IS NULL AND (e.version IS NULL OR e.version<>m.version) LIMIT 1`, [generation])).rowCount;
+        // 切回已有集合时补登记缺失版本，保留现有任务的重试状态。
+        const { missing } = (await client.query<{ missing: boolean }>(`WITH missing AS (
+          SELECT m.id FROM memories m LEFT JOIN index_entries e ON e.memory_id=m.id AND e.generation=$1
+          WHERE m.deleted_at IS NULL AND e.version IS DISTINCT FROM m.version
+        ), queued AS (
+          INSERT INTO index_jobs(memory_id) SELECT id FROM missing ON CONFLICT DO NOTHING
+        ) SELECT EXISTS(SELECT 1 FROM missing) AS missing`, [generation])).rows[0]!;
         if (!missing) {
           await client.query('UPDATE index_generations SET active=false WHERE active AND name<>$1', [generation]);
           await client.query('UPDATE index_generations SET active=true WHERE name=$1', [generation]);

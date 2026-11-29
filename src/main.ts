@@ -6,7 +6,7 @@ import { Store } from './store.js';
 import { Qdrant } from './qdrant.js';
 import { Search } from './search.js';
 import { Indexer } from './indexer.js';
-import { EmbeddingWorker, type ModelName } from './embedding.js';
+import { EmbeddingWorker } from './embedding.js';
 import { createOAuth } from './oauth.js';
 
 const cfg = config();
@@ -16,7 +16,7 @@ try {
   await migrate(pool, await readMigrations());
   const store = new Store(pool);
   const qdrant = new Qdrant(cfg);
-  embedder = cfg.model ? new EmbeddingWorker(cfg.model as ModelName, process.env.EMBEDDING_DTYPE || undefined, cfg.modelCache) : undefined;
+  embedder = cfg.model ? new EmbeddingWorker(cfg.model, cfg.modelDtype, cfg.modelCache) : undefined;
   const provider = cfg.oauthEnabled ? await createOAuth(pool, cfg) : undefined;
   const app = createApp({ cfg, store, qdrant, search: new Search(store, qdrant, embedder), provider, embedder });
   const indexer = new Indexer(pool, qdrant, embedder);

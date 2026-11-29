@@ -1,7 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "uni-memory",
-  "version": "0.1.0",
   "description": "在 ChatGPT 聊天中按需检索共享记忆，并自动提取稳定事实、偏好和项目决策。",
   "author": { "name": "MorphKyan" },
   "repository": "https://github.com/MorphKyan/uni-memory",

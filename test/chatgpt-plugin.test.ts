@@ -21,8 +21,10 @@ test('ChatGPT 插件打包校验连接地址、拒绝覆盖并包含完整记忆
     await assert.rejects(access(output));
     run();
     const manifest = JSON.parse(await readFile(join(output, 'plugin.json'), 'utf8'));
+    const pkg = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
     const mcp = JSON.parse(await readFile(join(output, 'mcp.json'), 'utf8'));
     assert.equal(manifest.name, 'uni-memory');
+    assert.equal(manifest.version, pkg.version);
     assert.equal(mcp.mcpServers.uni_memory.url, 'https://memory.example.com/mcp');
     const auth = mcp.mcpServers.uni_memory.extensions['com.openai'].auth;
     assert.equal(auth.client.clientId, 'chatgpt-personal');

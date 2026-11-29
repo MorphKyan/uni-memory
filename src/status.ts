@@ -10,15 +10,14 @@ export class MemoryStatus {
     const scope = scopeSchema.parse(input);
     const generation = this.embedder ? collectionName(this.embedder) : null;
     const [database, vectors] = await Promise.allSettled([
-      this.store.statistics(scope, generation), this.qdrant.request('/collections'),
+      this.store.statistics(scope, generation), this.qdrant.collectionNames(),
     ]);
     const statistics = database.status === 'fulfilled' ? database.value : null;
     const embedding = this.embedder ? {
       model: this.embedder.model, dtype: this.embedder.dtype, dimensions: this.embedder.dimensions,
       state: this.embedder.status?.state ?? 'unknown', error_code: this.embedder.status?.error_code ?? null,
     } : { model: null, dtype: null, dimensions: null, state: 'disabled', error_code: null };
-    const collectionExists = vectors.status === 'fulfilled'
-      && !!vectors.value?.collections?.some((collection: { name: string }) => collection.name === generation);
+    const collectionExists = generation !== null && vectors.status === 'fulfilled' && vectors.value.includes(generation);
     const hybrid = !!statistics && embedding.state === 'ready' && collectionExists
       && statistics.index.active_generation === generation;
     return {

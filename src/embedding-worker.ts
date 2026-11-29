@@ -1,8 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { AutoConfig, AutoModel, AutoTokenizer, env, pipeline } from '@huggingface/transformers';
-import { models, type ModelName } from './embedding.js';
-
-const { name, dtype, cache } = workerData as { name: ModelName; dtype: 'q8' | 'q4' | 'fp32'; cache: string };
+const { name, repo, dtype, cache } = workerData as { name: string; repo: string; dtype: 'q8' | 'q4' | 'fp32'; cache: string };
 env.cacheDir = cache;
 env.allowLocalModels = false;
 // ONNX 内部线程受限，防止个人服务器被单次推理占满。
@@ -11,22 +9,21 @@ let extractor: Awaited<ReturnType<typeof pipeline<'feature-extraction'>>> | unde
 let gemma: { model: Awaited<ReturnType<typeof AutoModel.from_pretrained>>; tokenizer: Awaited<ReturnType<typeof AutoTokenizer.from_pretrained>> } | undefined;
 async function embed(texts: string[], query: boolean) {
   if (!gemma && !extractor) parentPort!.postMessage({ state: 'loading' });
-  const spec = models[name];
   const prefixed = texts.map(text => name === 'e5' ? `${query ? 'query' : 'passage'}: ${text}`
     : name === 'bge' ? `${query ? '为这个句子生成表示以用于检索相关文章：' : ''}${text}`
     : `${query ? 'task: search result | query: ' : 'title: none | text: '}${text}`);
   if (name === 'gemma2') {
     if (!gemma) {
-      const config = await AutoConfig.from_pretrained(spec.repo) as Awaited<ReturnType<typeof AutoConfig.from_pretrained>> & { vision_config: unknown; audio_config: unknown };
+      const config = await AutoConfig.from_pretrained(repo) as Awaited<ReturnType<typeof AutoConfig.from_pretrained>> & { vision_config: unknown; audio_config: unknown };
       config.vision_config = config.audio_config = null;
-      const model = await AutoModel.from_pretrained(spec.repo, { config, device: 'cpu', dtype, session_options });
-      const tokenizer = await AutoTokenizer.from_pretrained(spec.repo);
+      const model = await AutoModel.from_pretrained(repo, { config, device: 'cpu', dtype, session_options });
+      const tokenizer = await AutoTokenizer.from_pretrained(repo);
       gemma = { model, tokenizer };
     }
     const output = await gemma.model(await gemma.tokenizer(prefixed, { padding: true, truncation: true, max_length: 512 }));
     return output.sentence_embedding.normalize(2, -1).tolist() as number[][];
   }
-  extractor ??= await pipeline('feature-extraction', spec.repo, { device: 'cpu', dtype, session_options });
+  extractor ??= await pipeline('feature-extraction', repo, { device: 'cpu', dtype, session_options });
   const output = await extractor(prefixed, { pooling: name === 'bge' ? 'cls' : 'mean', normalize: true });
   return output.tolist() as number[][];
 }

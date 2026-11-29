@@ -69,10 +69,9 @@ export function createApp(services: Services) {
   app.use(['/oauth/auth', '/oauth/token'], rateLimit(30));
   app.get('/healthz', (_req, res) => { res.json({ status: 'ok' }); });
   app.get('/readyz', async (_req, res) => {
-    let database = false; let vectors = false;
-    try { await store.pool.query('SELECT 1'); database = true; } catch { /* 不暴露连接信息 */ }
-    try { await qdrant.request('/collections'); vectors = true; } catch { /* 启动或故障中 */ }
-    res.status(database && vectors ? 200 : 503).json({ database, qdrant: vectors, embedding_configured: !!cfg.model });
+    const [database, vectors] = await Promise.allSettled([store.pool.query('SELECT 1'), qdrant.collectionNames()]);
+    const ready = { database: database.status === 'fulfilled', qdrant: vectors.status === 'fulfilled' };
+    res.status(ready.database && ready.qdrant ? 200 : 503).json({ ...ready, embedding_configured: !!cfg.model });
   });
   if (provider) {
     app.get(['/.well-known/oauth-protected-resource', metadataPath], (_req, res) => {

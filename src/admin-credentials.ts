@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { Secret, TOTP } from 'otpauth';
 import { z } from 'zod';
 
-export const adminUsername = z.string().regex(/^[a-zA-Z0-9_.@-]{1,80}$/);
+const adminUsername = z.string().regex(/^[a-zA-Z0-9_.@-]{1,80}$/);
 export const adminSecret = z.object({
   salt: z.string().regex(/^[a-f0-9]{32}$/),
   password_hash: z.string().regex(/^[a-f0-9]{128}$/),

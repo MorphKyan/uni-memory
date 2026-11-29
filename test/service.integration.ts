@@ -45,7 +45,7 @@ before(async () => {
   base = `http://127.0.0.1:${address.port}`;
   cfg = config({ ...process.env, PUBLIC_URL: base, TRUST_PROXY: '' });
   qdrant = new Qdrant(cfg);
-  await qdrant.request('/collections');
+  await qdrant.collectionNames();
   writer = (await createBearer(pool, { client_id: 'codex-test', scopes: ['memory:read', 'memory:write'] })).token;
   reader = (await createBearer(pool, { client_id: 'codebuddy-test', scopes: ['memory:read'] })).token;
   admin = (await createBearer(pool, { client_id: 'admin-test', scopes: ['memory:admin'] })).token;
@@ -104,7 +104,16 @@ test('CLI 管理现有 Bearer 的数据操作，并统计 REST 和 MCP 审计', 
   assert.equal((await batched.json()).error.code, -32600);
   const batchId = batched.headers.get('x-request-id');
   assert(batchId);
-  await changeBearer(pool, old.id, 'revoke', { expected_version: rotation.bearer.version });
+  const revoke = (version?: number) => spawnSync(process.execPath, [
+    fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'token-revoke', old.id,
+    ...(version === undefined ? [] : [String(version)]),
+  ], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(revoke().status, 1);
+  const stale = revoke(settings.version);
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /bearer_changed/);
+  const revoked = revoke(rotation.bearer.version);
+  assert.equal(revoked.status, 0, revoked.stderr);
   assert.equal((await request('/v1/namespaces', rotation.token)).status, 401);
   await assert.rejects(changeBearer(pool, old.id, 'rotate', { expected_version: rotation.bearer.version + 1 }), { status: 409 });
 
@@ -723,6 +732,13 @@ test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模
   const status = new MemoryStatus(store, qdrant, embedder);
   assert.equal((await status.get({ namespaces: ['global'] })).status, 'ok');
   assert((await qdrant.search(generation, [1, 0, 0], 100, globalScope)).some(row => row.id === memory.id));
+  let inferenceCalls = 0;
+  const changedDimensions: Embedder = {
+    ...embedder, dimensions: 4, embed: async () => { inferenceCalls++; return [[1, 0, 0, 0]]; },
+  };
+  const mismatched = await new Search(store, qdrant, changedDimensions).search({ namespaces: ['global'], query: 'vector' });
+  assert.equal(mismatched.degraded, true);
+  assert.equal(inferenceCalls, 0);
   await store.write('test', { ...fact(input.key, 'vector 更新'), expected_version: 1 });
   const indexing = await status.get({ namespaces: ['global'] });
   assert.equal(indexing.status, 'degraded'); assert.equal(indexing.search_mode, 'hybrid');
@@ -747,6 +763,16 @@ test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模
   assert.equal((await pool.query('SELECT name FROM index_generations WHERE active')).rows[0]?.name, generation);
   for (let i = 0; i < 60 && (await pool.query('SELECT 1 FROM index_jobs')).rowCount; i++) await switching.tick();
   assert.equal((await pool.query('SELECT name FROM index_generations WHERE active')).rows[0]?.name, collectionName(next));
+  await store.write('test', { ...fact(input.key, 'vector 切换后更新'), expected_version: 2 });
+  await switching.tick();
+  assert.equal((await pool.query('SELECT 1 FROM index_jobs')).rowCount, 0);
+
+  await restarted.tick();
+  assert.equal((await pool.query('SELECT name FROM index_generations WHERE active')).rows[0]?.name, collectionName(next));
+  assert.equal((await pool.query('SELECT 1 FROM index_jobs WHERE memory_id=$1', [memory.id])).rowCount, 1);
+  await restarted.tick();
+  assert.equal((await pool.query('SELECT name FROM index_generations WHERE active')).rows[0]?.name, generation);
+  assert.equal((await qdrant.search(generation, [1, 0, 0], 100, globalScope)).find(row => row.id === memory.id)?.payload.version, 3);
 });
 test('新集合登记任务失败时整体回滚，下一轮仍会登记全部事实', async () => {
   const embedder = syntheticEmbedder('synthetic-test-only-registration');
@@ -823,7 +849,8 @@ test('向量在候选截断前过滤分区、子层级和全部标签，回查�
   try {
     await qdrant.ensure(name, 3);
     await qdrant.upsert(name, target, [0.9, 0.1, 0]);
-    const indexed = await qdrant.request(`/collections/${name}/points/${target.id}`);
+    const indexed = await qdrant.request<{ payload: { namespace_paths: string[]; device_tags: string[] } }>(
+      `/collections/${name}/points/${target.id}`);
     assert.deepEqual(indexed.payload.namespace_paths, ['projects', 'projects/vector-filter', 'projects/vector-filter/home', 'projects/vector-filter/home/linux']);
     assert.deepEqual(indexed.payload.device_tags, ['desk-a', 'laptop-b']);
     await qdrant.request(`/collections/${name}/points?wait=true`, 'PUT', { points: Array.from({ length: 110 }, () => ({

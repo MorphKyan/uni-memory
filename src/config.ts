@@ -29,6 +29,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     qdrantUrl: env.QDRANT_URL ?? 'http://127.0.0.1:6333',
     qdrantKey: env.QDRANT_API_KEY,
     model: env.EMBEDDING_MODEL || undefined,
+    modelDtype: env.EMBEDDING_DTYPE || undefined,
     modelCache: env.MODEL_CACHE ?? './.cache/models',
     oauthEnabled: env.OAUTH_ENABLED === 'true',
     deploymentToken: env.DEPLOYMENT_TOKEN || undefined,

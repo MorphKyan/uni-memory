@@ -2,23 +2,32 @@ import type { Config } from './config.js';
 import type { MemoryScope } from './scope.js';
 import type { Memory } from './store.js';
 
+interface Collection {
+  config: { params: { vectors: { size?: number; distance?: string } } };
+  payload_schema: Record<string, unknown>;
+}
+
 export class Qdrant {
   constructor(private cfg: Pick<Config, 'qdrantUrl' | 'qdrantKey'>) {}
-  async request(path: string, method = 'GET', body?: unknown): Promise<any> {
+  async request<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
     const response = await fetch(`${this.cfg.qdrantUrl.replace(/\/$/, '')}${path}`, {
       method, headers: { 'content-type': 'application/json', ...(this.cfg.qdrantKey ? { 'api-key': this.cfg.qdrantKey } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) throw new Error(`qdrant_${response.status}`);
-    return (await response.json() as { result: unknown }).result;
+    return (await response.json() as { result: T }).result;
+  }
+  async collectionNames() {
+    const { collections } = await this.request<{ collections: { name: string }[] }>('/collections');
+    return collections.map(collection => collection.name);
   }
   async ensure(name: string, dimensions: number) {
     let payloadSchema: Record<string, unknown> = {};
     try {
-      const collection = await this.request(`/collections/${name}`);
-      payloadSchema = collection.payload_schema ?? {};
-      const vectors = collection.config?.params?.vectors;
-      if (vectors?.size !== dimensions || vectors?.distance !== 'Cosine') throw new Error('qdrant_dimension_mismatch');
+      const collection = await this.request<Collection>(`/collections/${name}`);
+      payloadSchema = collection.payload_schema;
+      const { size, distance } = collection.config.params.vectors;
+      if (size !== dimensions || distance !== 'Cosine') throw new Error('qdrant_dimension_mismatch');
     } catch (error) {
       if (!(error instanceof Error) || error.message !== 'qdrant_404') throw error;
       await this.request(`/collections/${name}`, 'PUT', { vectors: { size: dimensions, distance: 'Cosine' } });
@@ -45,6 +54,8 @@ export class Qdrant {
       ...scope.device_tags.map(tag => ({ key: 'device_tags', match: { value: tag } })),
     ];
     if (scope.type) must.push({ key: 'type', match: { value: scope.type } });
-    return this.request(`/collections/${name}/points/search`, 'POST', { vector, limit, with_payload: true, filter: { must } });
+    const { points } = await this.request<{ points: { id: string; payload: { version: number } }[] }>(
+      `/collections/${name}/points/query`, 'POST', { query: vector, limit, with_payload: ['version'], filter: { must } });
+    return points;
   }
 }

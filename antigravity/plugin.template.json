@@ -2,7 +2,6 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "uni-memory",
   "displayName": "Uni Memory",
-  "version": "0.3.2",
   "description": "Shared long-term memory rules, skill, and SessionStart hook for uni-memory MCP.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

@@ -27,13 +27,13 @@ docker compose exec -T app node dist/src/cli.js token-create CLIENT memory:read,
 docker compose exec -T app node dist/src/cli.js token-list
 docker compose exec -T app node dist/src/cli.js token-edit ID VERSION CLIENT memory:read EXPIRES_AT
 docker compose exec -T app node dist/src/cli.js token-rotate ID VERSION
-docker compose exec -T app node dist/src/cli.js token-revoke ID
+docker compose exec -T app node dist/src/cli.js token-revoke ID VERSION
 docker compose exec -T app node dist/src/cli.js oauth-list
 docker compose exec -T app node dist/src/cli.js oauth-revoke GRANT_ID
 docker compose exec -T app node dist/src/cli.js audit-list 'days=7&channel=mcp&outcome=error'
 ```
 
-`VERSION` 来自 `token-list`，`EXPIRES_AT` 使用 ISO 8601 时间。轮换令牌立即停用旧值。OAuth 按授权 ID 撤销，不同客户端的授权单独管理。审计可按 `days`（1、7、30、90 或 365）、`channel`、`outcome`、`client` 筛选。首屏返回汇总与分页参数，后续同时传 `before`（上页的 `next`）和首屏的 `until`。以响应头 `X-Request-ID` 核对单次请求。
+编辑、轮换和撤销 Bearer 均使用 `token-list` 返回的当前 `VERSION`。`EXPIRES_AT` 使用 ISO 8601 时间。轮换令牌立即停用旧值。OAuth 按授权 ID 撤销，不同客户端的授权单独管理。审计可按 `days`（1、7、30、90 或 365）、`channel`、`outcome`、`client` 筛选。首屏返回汇总与分页参数，后续同时传 `before`（上页的 `next`）和首屏的 `until`。以响应头 `X-Request-ID` 核对单次请求。
 
 ## 模型与索引
 

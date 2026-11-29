@@ -15,13 +15,14 @@ if (!/^[A-Za-z0-9._-]{1,128}$/.test(args[3])) throw new Error('client-id 格式�
 const root = fileURLToPath(new URL('../', import.meta.url));
 const skill = await readFile(join(root, 'plugins/uni-memory/skills/auto-memory/SKILL.md'), 'utf8');
 const policy = await readFile(join(root, 'docs/shared-memory-policy.md'), 'utf8');
-const manifest = JSON.parse(await readFile(join(root, 'plugins/uni-memory/plugin.json'), 'utf8'));
+const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+const manifest = JSON.parse(await readFile(join(root, 'plugins/uni-memory/plugin.template.json'), 'utf8'));
 const output = resolve(args[5]);
 // 拒绝覆盖，防止把其他插件或旧连接配置混入新包。
 await mkdir(output, { recursive: false });
 await mkdir(join(output, 'skills/auto-memory/references'), { recursive: true });
 const json = value => JSON.stringify(value, null, 2) + '\n';
-await writeFile(join(output, 'plugin.json'), json(manifest));
+await writeFile(join(output, 'plugin.json'), json({ ...manifest, version }));
 await writeFile(join(output, 'mcp.json'), json({
   $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
   mcpServers: {

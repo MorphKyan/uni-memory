@@ -1,5 +1,5 @@
 // 生成 Antigravity 原生插件目录；默认不在包内写入静态凭据。
-import { mkdir, cp, readFile, writeFile, chmod } from 'node:fs/promises';
+import { mkdir, cp, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -42,7 +42,7 @@ if (options['--mcp-url']) {
 const root = fileURLToPath(new URL('../', import.meta.url));
 const output = resolve(options['--output']);
 const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-const manifest = JSON.parse(await readFile(join(root, 'antigravity/plugin.json'), 'utf8'));
+const manifest = JSON.parse(await readFile(join(root, 'antigravity/plugin.template.json'), 'utf8'));
 manifest.version = pkg.version;
 const policy = (await readFile(join(root, 'docs/shared-memory-policy.md'), 'utf8')).trim();
 const json = value => JSON.stringify(value, null, 2) + '\n';
@@ -61,9 +61,7 @@ await cp(join(root, 'skills/shared-memory/SKILL.md'), join(output, 'skills/share
 if (hookMode === 'on') {
   await mkdir(join(output, 'scripts'), { recursive: true });
   await cp(join(root, 'antigravity/hooks.json'), join(output, 'hooks.json'));
-  const scriptDest = join(output, 'scripts/uni-memory-context.cjs');
-  await cp(join(root, 'hooks/uni-memory-context.cjs'), scriptDest);
-  if (process.platform !== 'win32') await chmod(scriptDest, 0o755);
+  await cp(join(root, 'hooks/uni-memory-context.cjs'), join(output, 'scripts/uni-memory-context.cjs'));
 }
 
 if (mcpUrl) {

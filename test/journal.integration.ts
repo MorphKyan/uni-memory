@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createApp } from '../src/app.js';
@@ -76,7 +77,8 @@ test('日记经 REST 与 MCP 跨天关联、幂等写入和更正，浏览页独
   const contents = result.content as { text: string }[];
   assert.equal(JSON.parse(contents[0]!.text).events[0].id, saved.event_id);
 
-  const first = await (await post('records/search', { event_id: saved.event_id, limit: 1 }, reader)).json();
+  const firstPage = await post('records/search', { event_id: saved.event_id, limit: 1 }, reader);
+  const first = await firstPage.json();
   assert.deepEqual(first.records.map((row: { content: string }) => row.content), [hotel.content]);
   assert.equal(first.records[0].occurred_time, null);
   const second = await (await post('records/search', { event_id: saved.event_id, cursor: first.next_cursor }, reader)).json();
@@ -94,4 +96,17 @@ test('日记经 REST 与 MCP 跨天关联、幂等写入和更正，浏览页独
   assert.equal(moved.records[0].event.id, saved.event_id);
   assert.equal(moved.records[0].content, correction.content);
   assert.equal((await post('records/search', { day: '2026-02-31' }, reader)).status, 400);
+
+  let audit: { route: string; tool: string | null; details: unknown }[] = [];
+  for (let i = 0; i < 20; i++) {
+    audit = (await pool.query<typeof audit[number]>(`SELECT route,tool,details FROM request_audit
+      WHERE request_id=$1 OR (client_id='journal-writer' AND tool IN ('journal_events','journal_write'))`,
+    [firstPage.headers.get('x-request-id')])).rows;
+    if (audit.length === 3) break;
+    await delay(25);
+  }
+  assert.deepEqual(audit.map(row => row.tool ?? row.route).sort(), [
+    '/v1/journal/records/search', 'journal_events', 'journal_write',
+  ]);
+  for (const privateText of [flight.event.title, hotel.content]) assert(!JSON.stringify(audit).includes(privateText));
 });

@@ -16,7 +16,7 @@ function fixture() {
     index: { total: 3, indexed: 3, queued: 0, failed: 0, active_generation: collectionName(embedder) },
   };
   const store = { statistics: async () => statistics } as unknown as Store;
-  const qdrant = { request: async () => ({ collections: [{ name: collectionName(embedder) }] }) } as unknown as Qdrant;
+  const qdrant = { collectionNames: async () => [collectionName(embedder)] } as unknown as Qdrant;
   return { embedder, statistics, store, qdrant };
 }
 
@@ -52,7 +52,7 @@ test('status 核对集合与版本，积压和失败任务使总体状态降级'
     assert.equal(result.search_mode, 'hybrid');
     statistics.index[field] = previous;
   }
-  qdrant.request = async () => ({ collections: [] });
+  qdrant.collectionNames = async () => [];
   const missing = await service.get(input);
   assert.equal(missing.qdrant, 'ok');
   assert.equal(missing.index?.collection_exists, false);
@@ -64,7 +64,7 @@ test('status 局部依赖失败保留可用统计，不泄露原始错误；非�
   const { store, qdrant, embedder } = fixture();
   const service = new MemoryStatus(store, qdrant, embedder);
   let probes = 0;
-  qdrant.request = async () => { probes++; throw new Error('synthetic-private-upstream'); };
+  qdrant.collectionNames = async () => { probes++; throw new Error('synthetic-private-upstream'); };
   const fallback = await service.get(input);
   assert.equal(fallback.status, 'degraded');
   assert.equal(fallback.search_mode, 'keyword');

@@ -1,12 +1,11 @@
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 
-export const models = {
+const models = {
   e5: { repo: 'Xenova/multilingual-e5-small', dimensions: 384, dtype: 'q8' },
   bge: { repo: 'onnx-community/bge-small-zh-v1.5-ONNX', dimensions: 512, dtype: 'q8' },
   gemma2: { repo: 'onnx-community/embeddinggemma-2-ONNX', dimensions: 768, dtype: 'q4' },
 } as const;
-export type ModelName = keyof typeof models;
 export interface EmbeddingStatus {
   state: 'unloaded' | 'loading' | 'ready' | 'failed';
   error_code: string | null;
@@ -22,17 +21,25 @@ export function collectionName(embedder: Pick<Embedder, 'model' | 'dtype' | 'dim
 export class EmbeddingWorker implements Embedder {
   private readonly worker: Worker;
   readonly model: string;
+  readonly dtype: string;
   readonly dimensions: number;
   private sequence = 0;
-  private pending = new Map<number, { resolve: (value: number[][]) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
+  private pending = new Map<number, {
+    count: number; resolve: (value: number[][]) => void; reject: (error: Error) => void; timer: NodeJS.Timeout;
+  }>();
   private closed = false;
   status: EmbeddingStatus = { state: 'unloaded', error_code: null };
-  constructor(name: ModelName, public dtype: string = models[name]?.dtype, cache = './.cache/models') {
-    if (!Object.hasOwn(models, name) || !['q8', 'q4', 'fp32'].includes(dtype)) throw new Error('未知 embedding 模型或精度');
-    const spec = models[name];
+  constructor(name: string, dtype?: string, cache = './.cache/models') {
+    const spec = Object.hasOwn(models, name) ? models[name as keyof typeof models] : undefined;
+    if (!spec) throw new Error('未知 embedding 模型');
+    const precision = dtype ?? spec.dtype;
+    if (precision !== 'q8' && precision !== 'q4' && precision !== 'fp32') throw new Error('未知 embedding 精度');
     this.model = spec.repo;
+    this.dtype = precision;
     this.dimensions = spec.dimensions;
-    this.worker = new Worker(new URL('./embedding-worker.js', import.meta.url), { workerData: { name, dtype, cache } });
+    this.worker = new Worker(new URL('./embedding-worker.js', import.meta.url), {
+      workerData: { name, repo: this.model, dtype: this.dtype, cache },
+    });
     this.worker.on('message', (message: { state: EmbeddingStatus['state']; error?: string } | { id: number; vectors?: number[][]; error?: string }) => {
       if ('state' in message) {
         if (!this.closed) this.status = { state: message.state, error_code: message.error ?? null };
@@ -42,7 +49,8 @@ export class EmbeddingWorker implements Embedder {
       if (!pending) return;
       clearTimeout(pending.timer);
       this.pending.delete(message.id);
-      if (message.error || !message.vectors?.every(vector => vector.length === this.dimensions && vector.every(Number.isFinite))) {
+      if (message.error || message.vectors?.length !== pending.count
+        || !message.vectors.every(vector => vector.length === this.dimensions && vector.every(Number.isFinite))) {
         pending.reject(new Error(message.error ?? 'invalid_embedding_dimensions'));
       } else pending.resolve(message.vectors);
     });
@@ -60,7 +68,7 @@ export class EmbeddingWorker implements Embedder {
     const id = ++this.sequence;
     return new Promise<number[][]>((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('embedding_timeout')); }, 1200000);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { count: texts.length, resolve, reject, timer });
       this.worker.postMessage({ id, texts, query });
     });
   }

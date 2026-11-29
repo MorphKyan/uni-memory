@@ -37,7 +37,9 @@ try {
       console.log(JSON.stringify(await changeBearer(pool, args[0], 'rotate', { expected_version: Number(args[1]) })));
       break;
     case 'token-revoke':
-      await pool.query('UPDATE client_tokens SET revoked_at=now(),version=version+1 WHERE id=$1 AND revoked_at IS NULL', [args[0]]); console.log('已撤销'); break;
+      await changeBearer(pool, args[0], 'revoke', { expected_version: Number(args[1]) });
+      console.log('已撤销');
+      break;
     case 'oauth-revoke':
       await revokeOAuthGrant(pool, args[0]); console.log('已撤销 OAuth 授权'); break;
     case 'oauth-list':
@@ -57,14 +59,14 @@ try {
     case 'reset-index': {
       if (args[0] !== '--confirm') throw new Error('reset-index 必须显式 --confirm，且应用主进程须停止');
       const qdrant = new Qdrant(cfg);
-      let collections: { collections: { name: string }[] } | undefined;
+      let collections: string[] | undefined;
       for (let attempt = 0; attempt < 20; attempt++) {
-        try { collections = await qdrant.request('/collections') as { collections: { name: string }[] }; break; }
+        try { collections = await qdrant.collectionNames(); break; }
         catch { await new Promise(resolve => setTimeout(resolve, 1000)); }
       }
       if (!collections) throw new Error('Qdrant 尚未就绪');
-      for (const item of collections.collections) {
-        if (/^uni_mem_[a-f0-9]{20}$/.test(item.name)) await qdrant.request(`/collections/${item.name}`, 'DELETE');
+      for (const name of collections) {
+        if (/^uni_mem_[a-f0-9]{20}$/.test(name)) await qdrant.request(`/collections/${name}`, 'DELETE');
       }
       await transaction(pool, async client => {
         await client.query('DELETE FROM index_entries');
