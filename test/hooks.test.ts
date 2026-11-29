@@ -25,6 +25,10 @@ test('安装 Hook 保留其他设置及处理器，重复安装不累积，关�
     assert.deepEqual(config.hooks.UserPromptSubmit, [{ hooks: [other] }]);
     assert.deepEqual(config.hooks.SessionStart[0], { hooks: [other] });
     const own = config.hooks.SessionStart[1];
+    const previousNode = process.platform === 'win32' ? 'C:/previous/bin/node.exe' : '/previous/bin/node';
+    await writeFile(path, first.replaceAll(process.execPath.replaceAll('\\', '/'), previousNode));
+    install(home, '--client', 'codex', '--hooks', 'on');
+    assert.equal(await readFile(path, 'utf8'), first);
     assert(new RegExp(own.matcher).test('compact'));
     for (const source of ['resume', 'fork', 'startup-other']) assert(!new RegExp(own.matcher).test(source));
     const run = (input: string) => process.platform === 'win32'
@@ -32,16 +36,6 @@ test('安装 Hook 保留其他设置及处理器，重复安装不累积，关�
       : spawnSync(own.hooks[0].command, { shell: true, input, encoding: 'utf8', timeout: 4000 });
     if (process.platform === 'win32') {
       assert(own.hooks[0].command.startsWith('& "'));
-      // 从旧版 cmd 命令升级时只保留一个处理器。
-      const legacy = JSON.parse(first);
-      for (const event of ['SessionStart', 'SubagentStart']) {
-        for (const group of legacy.hooks[event]) for (const handler of group.hooks) {
-          if (handler.command.startsWith('& ')) handler.command = handler.command.slice(2);
-        }
-      }
-      await writeFile(path, JSON.stringify(legacy));
-      install(home, '--client', 'codex', '--hooks', 'on');
-      assert.equal(await readFile(path, 'utf8'), first);
     }
     for (const event of [
       { hook_event_name: 'SessionStart', source: 'startup' },
@@ -61,12 +55,13 @@ test('安装 Hook 保留其他设置及处理器，重复安装不累积，关�
       const result = run(input); assert.equal(result.status, 0); assert.equal(result.stdout, '');
     }
     // 与他人的 handler 混在同一组时也必须保留。
-    config.hooks.SessionStart[1].hooks.push(other);
+    const wrapper = { type: 'command', command: 'echo keep && ' + own.hooks[0].command };
+    config.hooks.SessionStart[1].hooks.push(other, wrapper);
     await writeFile(path, JSON.stringify(config));
     install(home, '--client', 'codex', '--hooks', 'off');
     const disabled = JSON.parse(await readFile(path, 'utf8'));
     assert.equal(disabled.hooks.SubagentStart, undefined);
-    assert(disabled.hooks.SessionStart.every((g: { hooks: unknown[] }) => g.hooks.every(h => JSON.stringify(h) === JSON.stringify(other))));
+    assert.deepEqual(disabled.hooks.SessionStart.flatMap((group: { hooks: unknown[] }) => group.hooks), [other, other, wrapper]);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
@@ -76,7 +71,10 @@ test('不明环境不安装 Hook；CodeBuddy 合并 settings；配置损坏时�
     install(home, '--client', 'generic');
     await assert.rejects(access(join(home, 'hooks.json')));
     const settings = join(home, 'settings.json');
-    await writeFile(settings, JSON.stringify({ language: 'zh', hooks: {} }));
+    const original = '{"language":"zh"}';
+    await writeFile(settings, original);
+    install(home, '--client', 'codebuddy', '--hooks', 'off');
+    assert.equal(await readFile(settings, 'utf8'), original);
     install(home, '--client', 'codebuddy', '--hooks', 'on');
     const installed = JSON.parse(await readFile(settings, 'utf8'));
     assert.equal(installed.language, 'zh');

@@ -1,6 +1,6 @@
 # 启动 Hook 与安装选择
 
-0.3.1 起增加可选的启动 Hook。只注入本地共享记忆规则，Agent 按当前任务确定分区并按需使用 MCP；脚本不联网、不读取凭据、不抓取历史、不保存事实。Codex、CodeBuddy 与 Antigravity 各自独立维护，分别只使用对应宿主实际支持的方式。
+启动 Hook 注入本地共享记忆规则。Agent 按当前任务确定分区并按需使用 MCP。
 
 ## 三端差异概览
 
@@ -59,7 +59,7 @@ npm run plugin:build:antigravity -- --output /new/path/uni-memory-antigravity --
 
 ## 通用安装原则
 
-1. 不支持 Hook、运行时不可用或能力不明确时，仅安装 MCP＋Skill，不安装猜测的配置；不自动下载 Node 或修改宿主信任记录。
-2. 独立安装均会在修改 `AGENTS.md`、Hook 配置文件前保留备份；配置结构异常或同名文件归属不明时拒绝修改。
+1. `--hooks auto` 无法确认宿主支持时会保留已有 Hook 配置。使用 `--hooks off` 可移除独立安装的启动处理器。MCP 连接由客户端另行配置。
+2. 安装器在修改已有 `AGENTS.md` 或 Hook 配置前保留备份。重新安装会更新已安装 Hook 的 Node 路径，并保留自定义处理器。遇到 Antigravity 同名自定义 Hook 或配置结构异常时，安装器会在写入前报告冲突。
 3. 独立安装与原生插件二选一，避免叠加重复 Hook。安装文件成功、宿主已信任与实际事件已触发分别报告，不混为已启用。
 4. 与仅供 ChatGPT OAuth 的 `npm run plugin:build`（`scripts/build-chatgpt-plugin.mjs`）分开；不向 ChatGPT 包加入本地命令 Hook。

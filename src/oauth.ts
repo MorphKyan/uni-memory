@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, hash, randomBytes, timingSafeEqual } from 'node:crypto';
 import Provider, { errors } from 'oidc-provider';
 import type { Pool } from 'pg';
 import express, { type Express } from 'express';
@@ -92,7 +92,7 @@ export async function createOAuth(pool: Pool, cfg: Config) {
 }
 const escapeHtml = (input: unknown) => String(input).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 export function mountOAuth(app: Express, provider: Provider, cfg: Config) {
-  const tokenDigest = cfg.deploymentToken && createHash('sha256').update(cfg.deploymentToken).digest();
+  const tokenDigest = cfg.deploymentToken && hash('sha256', cfg.deploymentToken, 'buffer');
   app.use(['/oauth', '/interaction'], (req, _res, next) => {
     if (cfg.publicUrl.startsWith('https:') && !req.secure) throw new AppError(403, 'https_required');
     next();
@@ -123,8 +123,9 @@ export function mountOAuth(app: Express, provider: Provider, cfg: Config) {
   app.post('/interaction/:uid', express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
     if (req.headers.origin !== cfg.publicUrl) throw new AppError(403, 'invalid_origin');
     const cookie = /(?:^|;\s*)um_csrf=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1];
-    const submitted = typeof req.body.csrf === 'string' && /^[a-f0-9]{64}$/.test(req.body.csrf) ? req.body.csrf : '';
-    if (!cookie || !submitted || !timingSafeEqual(Buffer.from(cookie), Buffer.from(submitted))) throw new AppError(403, 'invalid_csrf');
+    const submitted = req.body?.csrf;
+    if (!cookie || typeof submitted !== 'string' || !/^[a-f0-9]{64}$/.test(submitted)
+      || !timingSafeEqual(Buffer.from(cookie), Buffer.from(submitted))) throw new AppError(403, 'invalid_csrf');
     const details = await interactionDetails(req, res);
     if (req.body.decision === 'deny') {
       await provider.interactionFinished(req, res, { error: 'access_denied' }, { mergeWithLastSubmission: false });
@@ -133,7 +134,7 @@ export function mountOAuth(app: Express, provider: Provider, cfg: Config) {
     if (details.prompt.name === 'login') {
       const token = req.body.deployment_token;
       if (!tokenDigest || typeof token !== 'string' || !deploymentTokenPattern.test(token)
-        || !timingSafeEqual(createHash('sha256').update(token).digest(), tokenDigest)) {
+        || !timingSafeEqual(hash('sha256', token, 'buffer'), tokenDigest)) {
         throw new AppError(401, 'invalid_login');
       }
       await provider.interactionFinished(req, res, { login: { accountId: 'owner' } }, { mergeWithLastSubmission: false });
@@ -153,12 +154,13 @@ export function mountOAuth(app: Express, provider: Provider, cfg: Config) {
       await provider.interactionFinished(req, res, { consent: { grantId: await grant.save() } }, { mergeWithLastSubmission: true });
     } else throw new AppError(400, 'unsupported_interaction');
   });
-  app.use('/oauth', provider.callback());
+  const callback = provider.callback();
+  app.use('/oauth', callback);
   // RFC 8414 将 well-known 放在带路径 issuer 的路径之前。
   app.get('/.well-known/oauth-authorization-server/oauth', (req, res) => {
     req.url = '/.well-known/oauth-authorization-server';
     req.originalUrl = `/oauth${req.url}`;
-    return provider.callback()(req, res);
+    return callback(req, res);
   });
   app.get('/.well-known/oauth-authorization-server', (_req, res) => res.redirect(302, '/oauth/.well-known/oauth-authorization-server'));
 }

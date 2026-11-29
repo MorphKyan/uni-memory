@@ -21,7 +21,7 @@ MCP 使用无状态 Streamable HTTP。每次 `POST /mcp` 提交一条 JSON-RPC �
 
 ## 写入
 
-0.2.0 使用明确的新接口，不兼容旧字段缺失的客户端。每条记忆由 `(namespace,key)` 唯一确定，UUID 继续作为全库标识。
+每条记忆由 `(namespace,key)` 唯一确定，UUID 是全库标识。
 
 ```json
 {
@@ -38,7 +38,7 @@ MCP 使用无状态 Streamable HTTP。每次 `POST /mcp` 提交一条 JSON-RPC �
 }
 ```
 
-`namespace`、`type` 必填。namespace 最多 160 字符，使用小写字母、数字、下划线或短横线段，以 `/` 分层；每段以字母或数字开头，不允许空段、前后斜杠或 `.`/`..`。建议通用记忆为 `global`，项目记忆为 `projects/homelab` 等。
+`namespace`、`type` 必填。namespace 最多 160 字符，以 `/` 分层。每段以小写字母或数字开头，可包含小写字母、数字、下划线和短横线。通用记忆使用 `global`。Git 项目的分区从远端主机名和仓库路径生成，例如 `projects/github_com/morphkyan/uni-memory`。详见[共享记忆策略](shared-memory-policy.md)。
 
 type 只能为 `preference`、`fact`、`decision`、`status`。只保存有长期价值且有明确依据的内容，分歧在正文注明来源，更新需检查版本。
 
@@ -149,7 +149,6 @@ embedding.state 为 `disabled`（未配置 Worker）、`unloaded`（尚未使用
 
 REST 错误使用 `{error:CODE}`；MCP 工具错误使用 `isError:true` 与 JSON 文本。错误不返回 SQL、凭据、事实正文或上游原始响应。请求体上限 32 KiB；Host/Origin 不匹配拒绝；服务默认每来源 IP 每分钟 120 请求，授权端点 30，交互提交 10。服务只信任配置的代理网段，不信任任意转发头。
 
-核实状态字段已移除。升级执行 0003_remove_verification.sql，当前事实、历史快照及幂等返回移除该属性，其余正文、来源和版本保留，索引重新登记。旧客户端须同步更新规则并重新发现 MCP schema，去除写入与查询中的 verification 字段。长期价值由客户端按共享策略判断，服务端保留结构校验、凭据检测和版本冲突检查。
 ## 日记
 
 日记按 Asia/Shanghai 的发生日期读写。事件可跨天关联多条记录，主题及代码库 ID 可选。REST 以 JSON 请求体提交参数。

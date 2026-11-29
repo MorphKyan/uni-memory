@@ -1,20 +1,33 @@
-# 独立测试项目，不连接或清理生产卷。
 name: uni-memory-test
 services:
   app:
-    command: [node, dist/src/main.js]
     build:
+      context: .
       target: test
     environment:
       NODE_ENV: test
-      DATABASE_URL: postgresql://uni_memory:${POSTGRES_PASSWORD}@postgres:5432/uni_memory_test
-      OAUTH_ENABLED: "false"
-      EMBEDDING_MODEL: ""
-    ports: !reset []
-    read_only: false
-    restart: "no"
+      DATABASE_URL: postgresql://uni_memory:test@postgres:5432/uni_memory_test
+      QDRANT_URL: http://qdrant:6333
+    depends_on:
+      postgres: { condition: service_healthy }
+      qdrant: { condition: service_healthy }
   postgres:
+    image: postgres:18.6
     environment:
       POSTGRES_DB: uni_memory_test
+      POSTGRES_USER: uni_memory
+      POSTGRES_PASSWORD: test
+    tmpfs: [/var/lib/postgresql]
     healthcheck:
       test: [CMD-SHELL, "pg_isready -U uni_memory -d uni_memory_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  qdrant:
+    image: qdrant/qdrant:v1.19.2
+    tmpfs: [/qdrant/storage]
+    healthcheck:
+      test: [CMD, bash, -c, "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200 '"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

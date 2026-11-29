@@ -2,7 +2,6 @@
 import { computed, onMounted, ref } from 'vue';
 import { ArrowRight, Database, Pencil, Plus, Search, Trash2 } from '@lucide/vue';
 import Button from '../components/Button.vue';
-import Input from '../components/Input.vue';
 import Modal from '../components/Modal.vue';
 import { api, ApiError, errorText, memoryTypes, type Memory, type MemoryType, type Namespace, type Revision, type Source } from '../api';
 import { dateInput, dateLabel } from '../ui';
@@ -137,6 +136,15 @@ function handleConflict(error: unknown) {
   }
 }
 
+function acceptCurrentVersion() {
+  if (!conflict.value) return;
+  editing.value = conflict.value;
+  draft.value.namespace = conflict.value.namespace;
+  draft.value.key = conflict.value.key;
+  conflict.value = null;
+  operationError.value = '';
+}
+
 async function save() {
   if (saving.value || conflict.value) return;
   const value = draft.value;
@@ -198,10 +206,10 @@ async function remove() {
     <div class="panel">
       <form class="filter-bar" @submit.prevent="browse()">
         <label class="form-label grow">搜索
-          <span class="relative"><Search class="field-icon" :size="16" aria-hidden="true" /><Input v-model="scope.query" class="pl-9" maxlength="512" placeholder="输入关键词" /></span>
+          <span class="relative"><Search class="field-icon" :size="16" aria-hidden="true" /><input v-model="scope.query" class="field pl-9" maxlength="512" placeholder="输入关键词" /></span>
         </label>
         <label class="form-label grow">分区
-          <Input v-model="scope.namespace" list="memory-namespaces" maxlength="160" required />
+          <input class="field" v-model="scope.namespace" list="memory-namespaces" maxlength="160" required />
           <datalist id="memory-namespaces"><option v-for="item in partitions" :key="item.namespace" :value="item.namespace">{{ item.count }} 条</option></datalist>
         </label>
         <label class="form-label">类型
@@ -211,8 +219,8 @@ async function remove() {
         <details class="w-full">
           <summary class="cursor-pointer text-sm text-muted-foreground">更多筛选</summary>
           <div class="mt-3 flex flex-wrap items-end gap-3">
-            <label class="form-label grow">标签<Input v-model="scope.tags" placeholder="用逗号分隔" /></label>
-            <label class="form-label grow">设备<Input v-model="scope.devices" placeholder="用逗号分隔" /></label>
+            <label class="form-label grow">标签<input class="field" v-model="scope.tags" placeholder="用逗号分隔" /></label>
+            <label class="form-label grow">设备<input class="field" v-model="scope.devices" placeholder="用逗号分隔" /></label>
             <label class="check-label"><input v-model="scope.descendants" type="checkbox">包含子分区</label>
           </div>
         </details>
@@ -285,19 +293,19 @@ async function remove() {
   <Modal v-model="editOpen" :title="editing ? '编辑记忆' : '新建记忆'" description="填写正文、属性和此次变更的来源。" wide :busy="saving">
     <form class="grid gap-4" @submit.prevent="save">
       <div class="grid gap-3 sm:grid-cols-2">
-        <label class="form-label">分区<Input v-model="draft.namespace" :disabled="!!editing" maxlength="160" required /></label>
-        <label class="form-label">键<Input v-model="draft.key" :disabled="!!editing" maxlength="160" required /></label>
+        <label class="form-label">分区<input class="field" v-model="draft.namespace" :disabled="!!editing" maxlength="160" required /></label>
+        <label class="form-label">键<input class="field" v-model="draft.key" :disabled="!!editing" maxlength="160" required /></label>
       </div>
       <label class="form-label">正文<textarea v-model="draft.content" class="field min-h-28 resize-y" maxlength="4000" required /></label>
       <div class="grid gap-3 sm:grid-cols-2">
         <label class="form-label">类型<select v-model="draft.type" class="field"><option v-for="(label, type) in memoryTypes" :key="type" :value="type">{{ label }}</option></select></label>
         <label class="form-label">到期时间<input v-model="draft.expiry" type="datetime-local" :disabled="currentKey === 'overview'" class="field"></label>
-        <label class="form-label">标签<Input v-model="draft.tags" placeholder="用逗号分隔" /></label>
-        <label class="form-label">设备<Input v-model="draft.devices" placeholder="用逗号分隔" /></label>
+        <label class="form-label">标签<input class="field" v-model="draft.tags" placeholder="用逗号分隔" /></label>
+        <label class="form-label">设备<input class="field" v-model="draft.devices" placeholder="用逗号分隔" /></label>
       </div>
       <label class="check-label"><input type="checkbox" :checked="currentKey === 'overview' || draft.pinned" :disabled="currentKey === 'overview'" @change="draft.pinned = ($event.target as HTMLInputElement).checked">置顶</label>
-      <label class="form-label">来源引用<Input v-model="draft.reference" maxlength="512" required /></label>
-      <label class="form-label">来源摘录 <span class="font-normal text-muted-foreground">（可选）</span><Input v-model="draft.excerpt" maxlength="512" /></label>
+      <label class="form-label">来源引用<input class="field" v-model="draft.reference" maxlength="512" required /></label>
+      <label class="form-label">来源摘录 <span class="font-normal text-muted-foreground">（可选）</span><input class="field" v-model="draft.excerpt" maxlength="512" /></label>
       <p v-if="operationError" class="error-text" role="alert">{{ operationError }}</p>
       <div v-if="conflict" class="rounded-md border border-border bg-muted p-3 text-sm">
         <p class="font-medium">服务端版本 {{ conflict.version }}</p>
@@ -307,7 +315,7 @@ async function remove() {
           · {{ conflict.expires_at ? '到期 ' + dateLabel(conflict.expires_at) : '长期有效' }}
           · 标签 {{ conflict.tags.join('、') || '无' }} · 设备 {{ conflict.device_tags.join('、') || '无' }}
         </p>
-        <Button v-if="editing" variant="outline" @click="editing = conflict; conflict = null; operationError = ''">以该版本为基准，保留草稿</Button>
+        <Button variant="outline" @click="acceptCurrentVersion">以该版本为基准，保留草稿</Button>
       </div>
       <div class="dialog-actions">
         <Button variant="outline" :disabled="saving" @click="editOpen = false">取消</Button>

@@ -38,13 +38,13 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store',
   });
   if (response.status === 204) return undefined as T;
-  const data = await response.json().catch(() => null);
   if (!response.ok) {
+    const data = await response.json().catch(() => null);
     const code = data?.error ?? data?.status ?? '';
     if (response.status === 401 && priorSession && session.value === priorSession) session.value = null;
     throw new ApiError(response.status, code, data, Number(response.headers.get('Retry-After')) || 0);
   }
-  return data as T;
+  return response.json() as Promise<T>;
 }
 
 export const memoryTypes = {

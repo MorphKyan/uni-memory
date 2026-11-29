@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { hash, randomBytes, randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { AppError } from './validation.js';
@@ -18,7 +18,6 @@ const edit = settings.extend({
 });
 const columns = 'id,client_id,scopes,expires_at,revoked_at,version';
 const generate = () => randomBytes(32).toString('base64url');
-const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 interface BearerRecord {
   id: string;
   client_id: string;
@@ -33,7 +32,7 @@ export async function createBearer(pool: Pool, input: unknown) {
   const token = generate();
   const { rows } = await pool.query<BearerRecord>(`INSERT INTO client_tokens(id,client_id,token_hash,scopes,expires_at)
     VALUES($1,$2,$3,$4,now()+$5*interval '1 day') RETURNING ${columns}`,
-  [randomUUID(), client_id, hash(token), [...new Set(scopes)], days]);
+  [randomUUID(), client_id, hash('sha256', token), [...new Set(scopes)], days]);
   return { bearer: rows[0]!, token };
 }
 export async function listBearers(pool: Pool) {
@@ -51,7 +50,7 @@ export async function changeBearer(pool: Pool, id: unknown, action: unknown, inp
     update = 'client_id=$3,scopes=$4,expires_at=$5';
   } else {
     values.push(version.parse(input).expected_version);
-    if (token) values.push(hash(token));
+    if (token) values.push(hash('sha256', token));
     update = token ? 'token_hash=$3' : 'revoked_at=now()';
   }
   const { rows } = await pool.query<BearerRecord>(`UPDATE client_tokens SET ${update},version=version+1

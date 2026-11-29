@@ -13,7 +13,7 @@ export interface EmbeddingStatus {
 export interface Embedder {
   model: string; dtype: string; dimensions: number;
   readonly status?: EmbeddingStatus;
-  embed(texts: string[], query?: boolean): Promise<number[][]>;
+  embed(text: string, query?: boolean): Promise<number[]>;
 }
 export function collectionName(embedder: Pick<Embedder, 'model' | 'dtype' | 'dimensions'>) {
   return `uni_mem_${createHash('sha256').update(`${embedder.model}:${embedder.dtype}:${embedder.dimensions}`).digest('hex').slice(0, 20)}`;
@@ -25,7 +25,7 @@ export class EmbeddingWorker implements Embedder {
   readonly dimensions: number;
   private sequence = 0;
   private pending = new Map<number, {
-    count: number; resolve: (value: number[][]) => void; reject: (error: Error) => void; timer: NodeJS.Timeout;
+    resolve: (value: number[]) => void; reject: (error: Error) => void; timer: NodeJS.Timeout;
   }>();
   private closed = false;
   status: EmbeddingStatus = { state: 'unloaded', error_code: null };
@@ -40,19 +40,22 @@ export class EmbeddingWorker implements Embedder {
     this.worker = new Worker(new URL('./embedding-worker.js', import.meta.url), {
       workerData: { name, repo: this.model, dtype: this.dtype, cache },
     });
-    this.worker.on('message', (message: { state: EmbeddingStatus['state']; error?: string } | { id: number; vectors?: number[][]; error?: string }) => {
+    this.worker.on('message', (message: { state: 'loading' } | { id: number; vector?: number[]; error?: string }) => {
+      if (this.closed) return;
       if ('state' in message) {
-        if (!this.closed) this.status = { state: message.state, error_code: message.error ?? null };
+        this.status = { state: message.state, error_code: null };
         return;
       }
+      const vector = message.vector;
+      const valid = vector?.length === this.dimensions && vector.every(Number.isFinite);
+      const error = message.error ?? (valid ? null : 'invalid_embedding_dimensions');
+      this.status = { state: error ? 'failed' : 'ready', error_code: error };
       const pending = this.pending.get(message.id);
       if (!pending) return;
       clearTimeout(pending.timer);
       this.pending.delete(message.id);
-      if (message.error || message.vectors?.length !== pending.count
-        || !message.vectors.every(vector => vector.length === this.dimensions && vector.every(Number.isFinite))) {
-        pending.reject(new Error(message.error ?? 'invalid_embedding_dimensions'));
-      } else pending.resolve(message.vectors);
+      if (error) pending.reject(new Error(error));
+      else pending.resolve(vector!);
     });
     const fail = () => {
       this.closed = true;
@@ -63,13 +66,13 @@ export class EmbeddingWorker implements Embedder {
     this.worker.on('error', fail);
     this.worker.on('exit', fail);
   }
-  embed(texts: string[], query = false) {
-    if (this.closed || this.pending.size >= 16 || !texts.length || texts.length > 64) return Promise.reject(new Error('embedding_unavailable'));
+  embed(text: string, query = false) {
+    if (this.closed || this.pending.size >= 16) return Promise.reject(new Error('embedding_unavailable'));
     const id = ++this.sequence;
-    return new Promise<number[][]>((resolve, reject) => {
+    return new Promise<number[]>((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('embedding_timeout')); }, 1200000);
-      this.pending.set(id, { count: texts.length, resolve, reject, timer });
-      this.worker.postMessage({ id, texts, query });
+      this.pending.set(id, { resolve, reject, timer });
+      this.worker.postMessage({ id, text, query });
     });
   }
   close() { return this.worker.terminate(); }

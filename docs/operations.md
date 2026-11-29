@@ -39,7 +39,9 @@ docker compose exec -T app node dist/src/cli.js audit-list 'days=7&channel=mcp&o
 
 默认使用 EmbeddingGemma 2 文本版 Q4，向量为 768 维。配置由 `EMBEDDING_MODEL` 和 `EMBEDDING_DTYPE` 控制。未启用模型时，检索使用关键词，索引写入任务等待，索引删除继续执行。
 
-事实与索引任务在同一数据库事务中提交。索引可从 PostgreSQL 重建，模型切换时，新索引覆盖当前事实版本后才生效。
+事实与索引任务在同一数据库事务中提交。模型切换时，新索引覆盖当前事实版本后才生效。索引器在写入前检查目标集合，空闲时每分钟检查一次。发现集合丢失后，它会撤销该集合的索引登记，从 PostgreSQL 重建向量，重建期间可使用关键词检索。
+
+`reindex` 为全部记忆重新登记索引任务。`reset-index --confirm` 会删除当前数据库登记的 uni-memory 向量集合、清空索引登记并安排全量重建。重置与后台索引使用同一把数据库锁。使用相同模型的独立部署应使用独立的 Qdrant 存储，因为集合名由模型、精度和维度决定。
 
 ## 可选整理
 

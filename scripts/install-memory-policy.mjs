@@ -1,39 +1,35 @@
 // 仅安装本项目拥有的规则块与技能，保留其他全局指令；Codex、CodeBuddy 与 Antigravity 各自独立处理。
 import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { spawnSync } from 'node:child_process';
+import agentHooks from '../hooks/hooks.json' with { type: 'json' };
+import antigravityHooks from '../antigravity/hooks.json' with { type: 'json' };
 
-const args = process.argv.slice(2);
-const options = {};
-for (let i = 0; i < args.length; i += 2) {
-  if (!['--home', '--client', '--hooks'].includes(args[i]) || !args[i + 1] || options[args[i]]) {
-    throw new Error('用法：node scripts/install-memory-policy.mjs [--client codex|codebuddy|antigravity|generic] [--home PATH] [--hooks auto|on|off]');
-  }
-  options[args[i]] = args[i + 1];
-}
-const client = options['--client'] ?? (process.env.CODEBUDDY_PLUGIN_ROOT || process.env.CODEBUDDY_CONFIG_DIR ? 'codebuddy' : 'codex');
-const hookMode = options['--hooks'] ?? 'auto';
+const { values, tokens } = parseArgs({ options: {
+  home: { type: 'string' }, client: { type: 'string' }, hooks: { type: 'string' },
+}, tokens: true });
+if (tokens.length !== Object.keys(values).length || Object.values(values).includes('')) throw new Error('安装参数不可重复或为空');
+const client = values.client ?? (process.env.CODEBUDDY_PLUGIN_ROOT || process.env.CODEBUDDY_CONFIG_DIR ? 'codebuddy' : 'codex');
+const hookMode = values.hooks ?? 'auto';
 if (!['codex', 'codebuddy', 'antigravity', 'generic'].includes(client) || !['auto', 'on', 'off'].includes(hookMode)) {
   throw new Error('不支持的客户端或 Hook 模式');
 }
-if (client === 'generic' && (!options['--home'] || hookMode === 'on')) {
+if (client === 'generic' && (!values.home || hookMode === 'on')) {
   throw new Error('generic 必须指定 --home，且不支持 Hook');
 }
 
-const defaultHome = client === 'codex'
-  ? (process.env.CODEX_HOME ?? join(homedir(), '.codex'))
-  : client === 'codebuddy'
-    ? (process.env.CODEBUDDY_CONFIG_DIR ?? join(homedir(), '.codebuddy'))
-    : client === 'antigravity'
-      ? (process.env.ANTIGRAVITY_CONFIG_DIR ?? join(homedir(), '.gemini', 'config'))
-      : '';
-const targetHome = resolve(options['--home'] ?? defaultHome);
-const root = fileURLToPath(new URL('../', import.meta.url));
+const defaultHomes = {
+  codex: process.env.CODEX_HOME ?? join(homedir(), '.codex'),
+  codebuddy: process.env.CODEBUDDY_CONFIG_DIR ?? join(homedir(), '.codebuddy'),
+  antigravity: process.env.ANTIGRAVITY_CONFIG_DIR ?? join(homedir(), '.gemini', 'config'),
+};
+const targetHome = resolve(values.home ?? defaultHomes[client]);
+const root = dirname(import.meta.dirname);
 
 async function optional(path) {
-  try { return await readFile(path, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; return ''; }
+  try { return await readFile(path, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
 const quote = value => {
@@ -44,9 +40,9 @@ const quote = value => {
 
 const agentsPath = join(targetHome, 'AGENTS.md');
 const skillPath = join(targetHome, 'skills', 'shared-memory', 'SKILL.md');
-const previous = await optional(agentsPath);
+const previous = await optional(agentsPath) ?? '';
 const previousSkill = await optional(skillPath);
-if (previousSkill && !previousSkill.includes('<!-- uni-memory:skill -->')) {
+if (previousSkill !== undefined && !previousSkill.includes('<!-- uni-memory:skill -->')) {
   throw new Error('已有同名技能不属于本项目，请先处理命名冲突');
 }
 
@@ -62,79 +58,97 @@ const next = beginCount
   : `${previous.trimEnd()}${previous.trim() ? '\n\n' : ''}${block}\n`;
 
 const hookScript = join(targetHome, 'hooks', 'uni-memory-context.cjs');
-const oldScript = client === 'generic' ? '' : await optional(hookScript);
-if (oldScript && !oldScript.includes('仅注入本地规则；不访问网络、凭据或会话历史。')) {
+const oldScript = client === 'generic' ? undefined : await optional(hookScript);
+if (oldScript !== undefined && !oldScript.includes('仅注入本地规则；不访问网络、凭据或会话历史。')) {
   throw new Error('已有同名 Hook 不属于本项目，未修改文件');
 }
 
-async function planAntigravityHooks() {
-  // WSL 下针对 Windows /mnt/<drive> 路径在 auto 模式不写入 Linux Node 路径。
-  const isWslTargetingWindows = process.platform === 'linux' && /^\/mnt\/[a-z]\//i.test(targetHome);
-  const enableHooks = hookMode === 'on' || (hookMode === 'auto' && !isWslTargetingWindows);
-  const hooksPath = join(targetHome, 'hooks.json');
-  const hooksText = await optional(hooksPath);
-  const config = hooksText ? JSON.parse(hooksText.replace(/^\uFEFF/, '')) : {};
-  if (!config || Array.isArray(config) || typeof config !== 'object') {
-    throw new Error('Antigravity Hook 配置结构无效，未修改文件');
-  }
-  if (config['uni-memory-context'] !== undefined && (Array.isArray(config['uni-memory-context']) || typeof config['uni-memory-context'] !== 'object' || !config['uni-memory-context'])) {
-    throw new Error('Antigravity Hook 配置结构无效，未修改文件');
-  }
-  const nextConfig = { ...config };
-  if (enableHooks) {
-    // Antigravity 在 Windows 使用 cmd /c，在 Unix 使用 sh -c。
-    const command = `${quote(process.execPath)} ${quote(hookScript)} --antigravity`;
-    nextConfig['uni-memory-context'] = {
-      SessionStart: [{ type: 'command', command, timeout: 3 }],
-    };
-  } else {
-    delete nextConfig['uni-memory-context'];
-  }
-  const nextHooks = JSON.stringify(nextConfig, null, 2) + '\n';
-  return { enableHooks, hooksPath, hooksText, nextHooks };
+function shouldEnableHooks() {
+  if (hookMode !== 'auto') return hookMode === 'on';
+  if (client === 'antigravity') return !(process.platform === 'linux' && /^\/mnt\/[a-z]\//i.test(targetHome));
+  if (client !== 'codex') return false;
+  const probe = spawnSync('codex', ['exec', '--help'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+  return probe.status === 0 && probe.stdout.includes('--dangerously-bypass-hook-trust');
 }
 
-async function planCodexOrCodebuddyHooks() {
-  // auto 只在本机可核实的 Codex 能力上启用；其他客户端由安装 Agent 核对版本后显式选择 on。
-  const probe = hookMode === 'auto' && client === 'codex'
-    ? spawnSync('codex', ['exec', '--help'], { encoding: 'utf8', timeout: 5000, windowsHide: true }) : null;
-  const enableHooks = hookMode === 'on' || (hookMode === 'auto' && client === 'codex' && probe?.status === 0 && probe.stdout.includes('--dangerously-bypass-hook-trust'));
-  const hooksPath = join(targetHome, client === 'codebuddy' ? 'settings.json' : 'hooks.json');
-  const hooksText = await optional(hooksPath);
-  const config = hooksText ? JSON.parse(hooksText.replace(/^\uFEFF/, '')) : {};
-  if (!config || Array.isArray(config) || typeof config !== 'object' || (config.hooks && (Array.isArray(config.hooks) || typeof config.hooks !== 'object'))) throw new Error('Hook 配置结构无效，未修改文件');
-  const hooks = config.hooks ?? {};
-  // Codex 在 Windows 使用 PowerShell；带引号的可执行路径必须用调用运算符。
-  const command = `${process.platform === 'win32' && client === 'codex' ? '& ' : ''}${quote(process.execPath)} ${quote(hookScript)}`;
-  // 只替换本项目的精确命令，不删除同一 matcher 中的其他处理器。
-  for (const event of ['SessionStart', 'SubagentStart']) {
-    if (hooks[event] !== undefined && !Array.isArray(hooks[event])) throw new Error('Hook 事件配置无效，未修改文件');
-    hooks[event] = (hooks[event] ?? []).map(group => {
-      if (!group || !Array.isArray(group.hooks)) throw new Error('Hook 处理器配置无效，未修改文件');
-      return { ...group, hooks: group.hooks.filter(handler => !(oldScript && typeof handler.command === 'string' && handler.command.endsWith(` ${quote(hookScript)}`))) };
-    }).filter(group => group.hooks.length);
-    if (enableHooks) hooks[event].push({ ...(event === 'SessionStart' ? { matcher: '^(startup|clear|compact)$' } : {}), hooks: [{ type: 'command', command, timeout: 3 }] });
-    if (!hooks[event].length) delete hooks[event];
+function mergeAntigravityHooks(config, command, ownsCommand, enabled) {
+  const key = 'uni-memory-context';
+  const [handler] = antigravityHooks[key].SessionStart;
+  const definition = { SessionStart: [{ ...handler, command }] };
+  if (key in config) {
+    const installed = config[key]?.SessionStart?.[0]?.command;
+    const expected = { SessionStart: [{ ...handler, command: installed }] };
+    if (!ownsCommand(installed) || !isDeepStrictEqual(config[key], expected)) {
+      throw new Error('Antigravity 同名 Hook 有其他配置，请先处理命名冲突');
+    }
   }
-  const nextHooks = JSON.stringify({ ...config, hooks }, null, 2) + '\n';
-  return { enableHooks, hooksPath, hooksText, nextHooks };
+  if (enabled) config[key] = definition;
+  else delete config[key];
 }
 
-const hookPlan = client === 'generic' ? undefined
-  : client === 'antigravity' ? await planAntigravityHooks() : await planCodexOrCodebuddyHooks();
-const hookSource = hookPlan?.enableHooks ? await readFile(join(root, 'hooks/uni-memory-context.cjs'), 'utf8') : undefined;
+function mergeAgentHooks(config, command, ownsCommand, enabled) {
+  if (config.hooks !== undefined && !isObject(config.hooks)) throw new Error('Hook 配置结构无效');
+  if (!enabled && !config.hooks) return;
+  const hooks = config.hooks ??= {};
+  for (const [event, [template]] of Object.entries(agentHooks.hooks)) {
+    if (hooks[event] !== undefined && !Array.isArray(hooks[event])) throw new Error('Hook 事件配置无效');
+    const groups = (hooks[event] ?? []).flatMap(group => {
+      if (!Array.isArray(group?.hooks)) throw new Error('Hook 处理器配置无效');
+      const kept = group.hooks.filter(handler => !(handler?.type === 'command' && ownsCommand(handler.command)));
+      if (kept.length === group.hooks.length) return [group];
+      return kept.length ? [{ ...group, hooks: kept }] : [];
+    });
+    if (enabled) groups.push({ ...template, hooks: [{ ...template.hooks[0], command }] });
+    if (groups.length) hooks[event] = groups;
+    else if (hooks[event]?.length) delete hooks[event];
+  }
+}
 
-await mkdir(targetHome, { recursive: true });
-if (previous && next !== previous) await copyFile(agentsPath, `${agentsPath}.uni-memory-backup-${Date.now()}`);
-await writeFile(agentsPath, next, 'utf8');
-await mkdir(join(targetHome, 'skills', 'shared-memory'), { recursive: true });
-await copyFile(join(root, 'skills/shared-memory/SKILL.md'), skillPath);
-if (hookSource !== undefined) {
-  await mkdir(join(targetHome, 'hooks'), { recursive: true });
-  await writeFile(hookScript, hookSource, 'utf8');
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-if (hookPlan && (hookPlan.enableHooks || hookPlan.hooksText) && hookPlan.nextHooks !== hookPlan.hooksText) {
-  if (hookPlan.hooksText) await copyFile(hookPlan.hooksPath, `${hookPlan.hooksPath}.uni-memory-backup-${Date.now()}`);
-  await writeFile(hookPlan.hooksPath, hookPlan.nextHooks, 'utf8');
+
+async function planHooks() {
+  if (client === 'generic') return;
+  const enabled = shouldEnableHooks();
+  // auto 无法确认运行环境时，保留宿主已有配置。仅 off 主动移除。
+  if (!enabled && hookMode === 'auto') return;
+  const path = join(targetHome, client === 'codebuddy' ? 'settings.json' : 'hooks.json');
+  const text = await optional(path);
+  if (!enabled && text === undefined) return;
+  const config = text === undefined ? {} : JSON.parse(text.replace(/^\uFEFF/, ''));
+  if (!isObject(config)) throw new Error('Hook 配置结构无效');
+  const original = structuredClone(config);
+  const windows = process.platform === 'win32';
+  const prefix = windows && client === 'codex' ? '& ' : '';
+  const args = ' ' + quote(hookScript) + (client === 'antigravity' ? ' --antigravity' : '');
+  const command = prefix + quote(process.execPath) + args;
+  // Node 升级可改变可执行路径。只识别一个带引号的绝对 Node 路径和本项目脚本参数。
+  const nodePath = windows ? /^"(?:[a-z]:\/|\/\/)[^"\r\n$`%!]*\/node\.exe"$/i : /^'\/(?:[^']|'\\'')*\/node'$/;
+  function ownsCommand(candidate) {
+    if (candidate === command) return true;
+    if (!oldScript || typeof candidate !== 'string' || !candidate.startsWith(prefix) || !candidate.endsWith(args)) return false;
+    return nodePath.test(candidate.slice(prefix.length, -args.length));
+  }
+  if (client === 'antigravity') mergeAntigravityHooks(config, command, ownsCommand, enabled);
+  else mergeAgentHooks(config, command, ownsCommand, enabled);
+  const changed = !isDeepStrictEqual(config, original);
+  return { path, text, enabled, content: changed ? JSON.stringify(config, null, 2) + '\n' : text };
 }
-console.log(`已安装 Shared Memory Policy v1 和 shared-memory 技能（${client}）：${targetHome}。${hookPlan?.enableHooks ? 'Hook 已配置（非已启用证明），请在宿主中按要求审阅／信任并重启验收；勿再叠加安装原生插件。' : '未启用 Hook；auto 未确认客户端能力或已显式关闭，MCP＋Skill 仍可使用。'}`);
+
+async function installFile(path, oldText, content, backup = false) {
+  if (content === oldText) return;
+  await mkdir(dirname(path), { recursive: true });
+  if (backup && oldText) await copyFile(path, `${path}.uni-memory-backup-${Date.now()}`);
+  await writeFile(path, content, 'utf8');
+}
+
+const hookPlan = await planHooks();
+const skill = await readFile(join(root, 'skills/shared-memory/SKILL.md'), 'utf8');
+const hookSource = hookPlan?.enabled ? await readFile(join(root, 'hooks/uni-memory-context.cjs'), 'utf8') : undefined;
+
+await installFile(agentsPath, previous, next, true);
+await installFile(skillPath, previousSkill, skill);
+if (hookSource !== undefined) await installFile(hookScript, oldScript, hookSource);
+if (hookPlan) await installFile(hookPlan.path, hookPlan.text, hookPlan.content, true);
+console.log(`已安装 Shared Memory Policy v1 和 shared-memory 技能（${client}）：${targetHome}。${hookPlan?.enabled ? 'Hook 已配置，请在宿主中审阅、信任并重启验收。' : 'MCP＋Skill 可独立使用。'}`);

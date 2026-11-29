@@ -9,10 +9,11 @@ import { Indexer } from './indexer.js';
 import { EmbeddingWorker } from './embedding.js';
 import { createOAuth } from './oauth.js';
 
-const cfg = config();
-const pool = createPool(process.env.DATABASE_URL);
+let pool: ReturnType<typeof createPool> | undefined;
 let embedder: EmbeddingWorker | undefined;
 try {
+  const cfg = config();
+  pool = createPool(process.env.DATABASE_URL);
   await migrate(pool, await readMigrations());
   const store = new Store(pool);
   const qdrant = new Qdrant(cfg);
@@ -20,26 +21,29 @@ try {
   const provider = cfg.oauthEnabled ? await createOAuth(pool, cfg) : undefined;
   const app = createApp({ cfg, store, qdrant, search: new Search(store, qdrant, embedder), provider, embedder });
   const indexer = new Indexer(pool, qdrant, embedder);
-  const server = app.listen(cfg.port, cfg.host, () => {
+  const server = app.listen(cfg.port, cfg.host);
+  server.once('listening', () => {
     console.log('uni-memory 已启动');
     indexer.start();
   });
-  server.on('error', () => { console.error('HTTP 监听失败'); void shutdown(); process.exitCode = 1; });
   let closing = false;
   async function shutdown() {
-    if (closing) return; closing = true;
+    if (closing) return;
+    closing = true;
+    const stopped = indexer.stop();
     const closed = new Promise<void>(resolve => server.close(() => resolve()));
-    const force = setTimeout(() => server.closeAllConnections(), 5000); force.unref();
-    await embedder?.close();
-    await indexer.stop();
+    const force = setTimeout(() => server.closeAllConnections(), 5000).unref();
     await closed;
     clearTimeout(force);
-    await pool.end();
+    await embedder?.close();
+    await stopped;
+    await pool?.end();
   }
+  server.on('error', () => { console.error('HTTP 监听失败'); process.exitCode = 1; void shutdown(); });
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void shutdown(); });
 } catch {
   await embedder?.close();
-  await pool.end();
+  await pool?.end();
   console.error('启动失败，请检查配置、迁移和依赖状态');
   process.exitCode = 1;
 }

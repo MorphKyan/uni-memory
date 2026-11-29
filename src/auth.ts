@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { hash } from 'node:crypto';
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import type { Pool } from 'pg';
 import type { RequestHandler } from 'express';
@@ -30,7 +30,8 @@ export function authentication(pool: Pool, resource: string, provider?: Provider
       if (!authorization) throw new AppError(401, 'authentication_required');
       const token = /^Bearer +([A-Za-z0-9._~+/-]+=*)$/i.exec(authorization)?.[1];
       if (!token || token.length > 4096) throw new AppError(401, 'invalid_token');
-      const row = (await pool.query('SELECT id,client_id,scopes,revoked_at IS NULL AND expires_at>now() AS active FROM client_tokens WHERE token_hash=$1', [createHash('sha256').update(token).digest('hex')])).rows[0];
+      const row = (await pool.query(`SELECT id,client_id,scopes,revoked_at IS NULL AND expires_at>now() AS active
+        FROM client_tokens WHERE token_hash=$1`, [hash('sha256', token)])).rows[0];
       if (row) res.locals.auditToken = { clientId: row.client_id, tokenId: row.id };
       let identity: Identity | undefined = row?.active ? { clientId: row.client_id, scopes: row.scopes, tokenId: row.id } : undefined;
       if (!identity && provider) {

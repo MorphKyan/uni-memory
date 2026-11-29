@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { deleteSchema, memorySelector, rejectSecrets, writeSchema, AppError, namespacesSchema, listSchema, decodeListCursor } from './validation.js';
+import { AppError, decodeCursor, deleteSchema, listCursor, listSchema, memorySelector, namespacesSchema,
+  paginate, rejectSecrets, writeSchema } from './validation.js';
 import { scopeSchema, scopeSql, type MemoryScope } from './scope.js';
 import { transaction } from './db.js';
 
@@ -18,8 +19,14 @@ async function enqueue(client: PoolClient, id: string) {
   await client.query(`INSERT INTO index_jobs(memory_id) VALUES ($1)
     ON CONFLICT(memory_id) DO UPDATE SET attempts=0, failed=false, error_code=NULL, available_at=now()`, [id]);
 }
-async function sources(client: Pool | PoolClient, id: string) {
-  return (await client.query('SELECT client_id, reference, excerpt, created_at FROM memory_sources WHERE memory_id=$1 ORDER BY created_at', [id])).rows;
+function selectSources(memoryId: 'm.id' | '$1') {
+  return `SELECT client_id,reference,excerpt,
+    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+    FROM memory_sources WHERE memory_id=${memoryId} ORDER BY memory_sources.created_at,client_id,reference,excerpt`;
+}
+function selectMemory(input: unknown) {
+  const { id, key, namespace } = memorySelector.parse(input);
+  return id ? { where: 'm.id=$1', values: [id] } : { where: 'm.key=$1 AND m.namespace=$2', values: [key, namespace] };
 }
 export class Store {
   constructor(public pool: Pool) {}
@@ -52,33 +59,31 @@ export class Store {
   async list(input: unknown) {
     const data = listSchema.parse(input);
     const scope = scopeSql(data, 1);
-    const cursor = data.cursor ? decodeListCursor(data.cursor) : null;
+    const cursor = decodeCursor(data.cursor, listCursor);
     // 保留 PostgreSQL 的微秒精度，避免 JS Date 截断时间后重复返回上一页末条。
     const result = await this.pool.query<Memory & { cursor_created_at: string }>(`SELECT *,
       to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
       FROM memories WHERE ${visible} AND ${scope.sql}
       AND ($6::timestamptz IS NULL OR (created_at,id)>($6::timestamptz,$7::uuid))
       ORDER BY created_at,id LIMIT $8`, [...scope.values, cursor?.created_at ?? null, cursor?.id ?? null, data.limit + 1]);
-    const page = result.rows.slice(0, data.limit);
-    const last = page.at(-1);
-    const next_cursor = result.rows.length > data.limit && last
-      ? Buffer.from(JSON.stringify({ created_at: last.cursor_created_at, id: last.id })).toString('base64url') : null;
-    return { memories: page.map(({ cursor_created_at, ...memory }) => memory), next_cursor };
+    const { items, next_cursor } = paginate(result.rows, data.limit, row => ({ created_at: row.cursor_created_at, id: row.id }));
+    return { memories: items.map(({ cursor_created_at, ...memory }) => memory), next_cursor };
   }
   async get(input: unknown) {
-    const select = memorySelector.parse(input);
-    const result = await this.pool.query<Memory>(`SELECT * FROM memories WHERE ${select.id ? 'id=$1' : 'key=$1 AND namespace=$2'} AND ${visible}`,
-      select.id ? [select.id] : [select.key, select.namespace]);
-    const memory = result.rows[0];
+    const { where, values } = selectMemory(input);
+    const { rows: [memory] } = await this.pool.query<Memory & { sources: { client_id: string; reference: string; excerpt: string; created_at: string }[] }>(
+      `SELECT m.*, (SELECT coalesce(json_agg(s), '[]') FROM (${selectSources('m.id')}) s) AS sources
+       FROM memories m WHERE ${where} AND ${visible}`, values);
     if (!memory) throw new AppError(404, 'memory_not_found');
-    return { ...memory, sources: await sources(this.pool, memory.id) };
+    return memory;
   }
   async history(input: unknown) {
-    const select = memorySelector.parse(input);
-    const memory = (await this.pool.query('SELECT id FROM memories WHERE ' + (select.id ? 'id=$1' : 'key=$1 AND namespace=$2') + ' AND deleted_at IS NULL',
-      select.id ? [select.id] : [select.key, select.namespace])).rows[0];
-    if (!memory) throw new AppError(404, 'memory_not_found');
-    return (await this.pool.query('SELECT version, client_id, snapshot, created_at FROM memory_events WHERE memory_id=$1 ORDER BY id', [memory.id])).rows;
+    const { where, values } = selectMemory(input);
+    const { rows } = await this.pool.query(`SELECT e.version,e.client_id,e.snapshot,e.created_at
+      FROM memories m LEFT JOIN memory_events e ON e.memory_id=m.id
+      WHERE ${where} AND m.deleted_at IS NULL ORDER BY e.id`, values);
+    if (!rows.length) throw new AppError(404, 'memory_not_found');
+    return rows[0]!.version === null ? [] : rows;
   }
   async core(input: unknown) {
     const scope = scopeSql(scopeSchema.parse(input), 1);
@@ -139,7 +144,7 @@ export class Store {
       }
       const addedSource = await client.query(`INSERT INTO memory_sources(memory_id,client_id,reference,excerpt) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
         [memory.id, actor, data.source.reference, data.source.excerpt]);
-      const result = { ...memory, sources: await sources(client, memory.id) };
+      const result = { ...memory, sources: (await client.query(selectSources('$1'), [memory.id])).rows };
       if (status !== 'merged' || addedSource.rowCount) {
         await client.query('INSERT INTO memory_events(memory_id, version, client_id, snapshot) VALUES($1,$2,$3,$4)',
           [memory.id, memory.version, actor, JSON.stringify(result)]);

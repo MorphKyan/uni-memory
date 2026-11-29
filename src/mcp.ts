@@ -1,4 +1,3 @@
-import { performance } from 'node:perf_hooks';
 import { readFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';

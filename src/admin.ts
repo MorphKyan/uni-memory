@@ -1,4 +1,4 @@
-import express, { type Router } from 'express';
+import express, { type Response, type Router } from 'express';
 import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
 import type { Config } from './config.js';
@@ -8,6 +8,13 @@ import { readAudit } from './audit.js';
 import { changeBearer, createBearer, listBearers } from './tokens.js';
 import { listOAuthGrants, revokeOAuthGrant } from './oauth-grants.js';
 import { AppError } from './validation.js';
+
+async function sendBearer(res: Response, work: ReturnType<typeof changeBearer>, status = 200) {
+  res.locals.auditWork = work;
+  const result = await work;
+  res.locals.auditCredential = { target_client_id: result.bearer.client_id, target_token_id: result.bearer.id };
+  res.status(status).json(result);
+}
 
 export function adminRouter(cfg: Config, pool: Pool, memories: Router) {
   if (!cfg.publicUrl.startsWith('https://')) throw new Error('管理台需要 HTTPS PUBLIC_URL');
@@ -25,29 +32,15 @@ export function adminRouter(cfg: Config, pool: Pool, memories: Router) {
       "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     next();
   });
-  api.use(sessions.browser, express.json({ limit: '32kb', strict: true }));
+  api.use(sessions.browser, express.json({ limit: '32kb' }));
   api.get('/session', sessions.inspect);
   api.post('/login', sessions.login);
   api.use(sessions.authorize);
   api.post('/logout', sessions.logout);
   api.get('/audit', async (req, res) => { res.json(await readAudit(pool, req.query)); });
   api.get('/bearers', async (_req, res) => { res.json(await listBearers(pool)); });
-  api.post('/bearers', async (req, res) => {
-    const work = createBearer(pool, req.body).then(result => {
-      res.locals.auditCredential = { target_client_id: result.bearer.client_id, target_token_id: result.bearer.id };
-      return result;
-    });
-    res.locals.auditWork = work;
-    res.status(201).json(await work);
-  });
-  api.post('/bearers/:id/:action', async (req, res) => {
-    const work = changeBearer(pool, req.params.id, req.params.action, req.body).then(result => {
-      res.locals.auditCredential = { target_client_id: result.bearer.client_id, target_token_id: result.bearer.id };
-      return result;
-    });
-    res.locals.auditWork = work;
-    res.json(await work);
-  });
+  api.post('/bearers', (req, res) => sendBearer(res, createBearer(pool, req.body), 201));
+  api.post('/bearers/:id/:action', (req, res) => sendBearer(res, changeBearer(pool, req.params.id, req.params.action, req.body)));
   api.get('/oauth-grants', async (_req, res) => { res.json(await listOAuthGrants(pool)); });
   api.post('/oauth-grants/:id/revoke', async (req, res) => {
     const work = revokeOAuthGrant(pool, req.params.id).then(clientId => {
@@ -61,7 +54,7 @@ export function adminRouter(cfg: Config, pool: Pool, memories: Router) {
   router.use('/api', api);
 
   router.use('/assets', express.static(assets, { index: false, redirect: false, immutable: true, maxAge: '1y',
-    setHeaders: (res) => { res.removeHeader('Cache-Control'); res.setHeader('Cache-Control', 'public, max-age=31536000, immutable'); } }));
+    setHeaders: res => res.removeHeader('Cache-Control') }));
   router.get(['/', '/memories', '/clients', '/status', '/audit'], (_req, res) => { res.sendFile(entry); });
   return router;
 }

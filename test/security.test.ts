@@ -13,7 +13,6 @@ import { createOAuth } from '../src/oauth.js';
 import type Provider from 'oidc-provider';
 import { errors } from 'oidc-provider';
 import { organize } from '../src/organize.js';
-import type { Store } from '../src/store.js';
 
 test('权限与公网 URL 校验', () => {
   assert.throws(() => requireScope({ clientId: 'r', scopes: ['memory:read'] }, 'memory:write'));
@@ -79,6 +78,9 @@ test('OAuth 表单校验部署令牌、同源 Origin 和 CSRF', async () => {
     const submit = (origin: string, value = csrf, token = deploymentToken) => fetch(url, { method: 'POST',
       headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ csrf: value, deployment_token: token }) });
     for (const origin of ['null', 'https://attacker.invalid']) assert.equal((await submit(origin)).status, 403);
+    const missingForm = await fetch(url, { method: 'POST', headers: { Origin: cfg.publicUrl, Cookie: cookie } });
+    assert.equal(missingForm.status, 403);
+    assert.deepEqual(await missingForm.json(), { error: 'invalid_csrf' });
     assert.equal((await submit(cfg.publicUrl, 'wrong')).status, 403);
     assert.equal((await submit(cfg.publicUrl, csrf, 'x'.repeat(32))).status, 401);
     assert.equal((await submit(cfg.publicUrl)).status, 204);
@@ -98,14 +100,13 @@ test('写入输入严格、凭据拒绝与 RRF 去重', () => {
 
 test('本机地址例外仅允许 HTTP，不接受其他协议', async () => {
   const id = '319ea735-b71b-442f-92f4-c1e1b35ad09f';
-  const store = { get: async () => ({ id, version: 1, key: 'synthetic', content: '合成事实' }) } as unknown as Store;
   for (const protocol of ['ftp:', 'file:', 'ws:']) {
     const url = `${protocol}//localhost/callback`;
     await assert.rejects(createOAuth({} as Pool, config({
       DEPLOYMENT_TOKEN: 'x'.repeat(32), OAUTH_COOKIE_KEY: 'y'.repeat(32),
       OAUTH_CLIENTS_JSON: JSON.stringify([{ client_id: 'synthetic', redirect_uris: [url] }]),
     })), /回调地址必须使用 HTTPS 或本机 HTTP/);
-    await assert.rejects(organize(store, config({
+    await assert.rejects(organize({} as Pool, config({
       EXTERNAL_ORGANIZE_ENABLED: 'true', LLM_MODEL: 'synthetic', LLM_API_KEY: 'synthetic', LLM_BASE_URL: url,
     }), [id]), { message: 'unsafe_llm_url' });
   }

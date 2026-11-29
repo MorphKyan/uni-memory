@@ -1,9 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { hash, randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { Request, Response, RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
-import { digest, type loadAdminCredentials } from './admin-credentials.js';
+import type { loadAdminCredentials } from './admin-credentials.js';
 import { transaction } from './db.js';
 import { AppError } from './validation.js';
 
@@ -20,7 +20,7 @@ const adminIdentity = { clientId: 'web-admin', scopes: ['memory:admin'] };
 
 function cookieHash(req: Request) {
   const value = /(?:^|;\s*)__Secure-uni-memory-admin=([A-Za-z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1];
-  return value && digest(value);
+  return value && hash('sha256', value);
 }
 
 function limited(res: Response, seconds: number): never {
@@ -41,10 +41,9 @@ export function adminSessions(pool: Pool, credentials: Credentials, origin: stri
   }
 
   const browser: RequestHandler = (req, _res, next) => {
-    if (req.get('x-uni-memory-admin') !== '1' || (req.get('origin') && req.get('origin') !== origin)) {
-      throw new AppError(403, 'invalid_origin');
-    }
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.get('origin') !== origin) {
+    const requestOrigin = req.get('origin');
+    const requiresOrigin = req.method !== 'GET' && req.method !== 'HEAD';
+    if (req.get('x-uni-memory-admin') !== '1' || ((requiresOrigin || requestOrigin !== undefined) && requestOrigin !== origin)) {
       throw new AppError(403, 'invalid_origin');
     }
     next();
@@ -114,7 +113,7 @@ export function adminSessions(pool: Pool, credentials: Credentials, origin: stri
       await client.query('DELETE FROM admin_sessions WHERE expires_at<=now() OR token_hash=$1 OR generation<>$2',
         [cookieHash(req) ?? null, credentials.generation]);
       await client.query(`INSERT INTO admin_sessions(token_hash,generation,csrf,expires_at)
-        VALUES($1,$2,$3,now()+$4*interval '1 millisecond')`, [digest(sid), credentials.generation, csrf, lifetime]);
+        VALUES($1,$2,$3,now()+$4*interval '1 millisecond')`, [hash('sha256', sid), credentials.generation, csrf, lifetime]);
       await client.query('DELETE FROM admin_login_backoff WHERE singleton');
       return true;
     });

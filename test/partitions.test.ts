@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { memorySelector, searchSchema, writeSchema, namespacesSchema, listSchema, decodeListCursor } from '../src/validation.js';
+import { decodeCursor, listCursor, listSchema, memorySelector, namespacesSchema, searchSchema, writeSchema } from '../src/validation.js';
 import { namespaceSchema } from '../src/scope.js';
 
 test('发现分区与列表严格校验范围、页大小和游标', () => {
@@ -14,9 +14,10 @@ test('发现分区与列表严格校验范围、页大小和游标', () => {
     assert.throws(() => listSchema.parse(input));
   }
   const cursor = { created_at: '2026-10-28T00:00:00.123456Z', id: '319ea735-b71b-442f-92f4-c1e1b35ad09f' };
-  assert.deepEqual(decodeListCursor(Buffer.from(JSON.stringify(cursor)).toString('base64url')), cursor);
-  for (const value of ['not-json', '{}', JSON.stringify({ ...cursor, created_at: 'yesterday' }), JSON.stringify({ ...cursor, id: 'bad' })]) {
-    assert.throws(() => decodeListCursor(Buffer.from(value).toString('base64url')), { code: 'invalid_cursor' });
+  assert.deepEqual(decodeCursor(Buffer.from(JSON.stringify(cursor)).toString('base64url'), listCursor), cursor);
+  for (const value of ['not-json', '{}', JSON.stringify({ ...cursor, created_at: 'yesterday' }),
+    JSON.stringify({ ...cursor, created_at: '0000-01-01T00:00:00Z' }), JSON.stringify({ ...cursor, id: 'bad' })]) {
+    assert.throws(() => decodeCursor(Buffer.from(value).toString('base64url'), listCursor), { code: 'invalid_cursor' });
   }
 });
 

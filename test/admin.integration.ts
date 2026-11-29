@@ -57,7 +57,9 @@ test('管理台强制 HTTPS、独立双因素会话、登录限流和审计', as
   assert.equal(entry.status, 200);
   const asset = /src="(\/admin\/assets\/[^"]+)"/.exec(await entry.text())?.[1];
   assert(asset);
-  assert.equal((await request(asset)).status, 200);
+  const staticAsset = await request(asset);
+  assert.equal(staticAsset.status, 200);
+  assert.equal(staticAsset.headers.get('cache-control'), 'public, max-age=31536000, immutable');
   assert.equal((await request('/admin/', undefined, { 'x-forwarded-proto': 'http' })).status, 403);
   assert.equal((await request('/admin/api/bearers')).status, 401);
   input.code = totp.generate();

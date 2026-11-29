@@ -318,6 +318,8 @@ test('跨客户端读取、来源身份、幂等、来源合并和显式纠正',
   assert.equal((await request('/v1/memories', writer, { ...input, content: '不同内容' })).status, 409);
   const read = await (await request(`/v1/memories?id=${id}`)).json();
   assert.equal(read.sources[0].client_id, 'codex-test');
+  assert.match(read.sources[0].created_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.deepEqual(read.sources, created.memory.sources);
   assert.equal((await request('/v1/memories', writer, { ...input, client_id: 'admin' })).status, 400);
   const other = fact(input.key, input.content);
   other.source.reference = 'synthetic:second';
@@ -418,7 +420,7 @@ test('待核实冲突保留双方内容、来源与历史，并按版本解决',
 
 });
 
-test('设备标签支持多个计算机名、版本控制和兼容旧客户端', async () => {
+test('设备标签支持多个计算机名、按版本更新和省略时保留原值', async () => {
   const input = { ...fact(randomUUID(), 'DeviceFilterNeedle'), namespace: 'projects/device-filter', pinned: true };
   const created = await request('/v1/memories', writer, { ...input, device_tags: ['Desk-A', 'LAPTOP-B', 'desk-a'] });
   assert.equal(created.status, 201);
@@ -711,7 +713,7 @@ test('SDK 客户端完成 MCP 握手、工具发现、读写及工具权限', as
 const testRun = randomUUID();
 const syntheticEmbedder = (model = 'synthetic-test-only'): Embedder => ({ model: `${model}-${testRun}`, dtype: 'test', dimensions: 3,
   status: { state: 'ready', error_code: null },
-  embed: async texts => texts.map(() => [1, 0, 0]),
+  embed: async () => [1, 0, 0],
 });
 test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模型集合切换', async () => {
   function runCli(command: 'reindex' | 'retry') {
@@ -734,7 +736,7 @@ test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模
   assert((await qdrant.search(generation, [1, 0, 0], 100, globalScope)).some(row => row.id === memory.id));
   let inferenceCalls = 0;
   const changedDimensions: Embedder = {
-    ...embedder, dimensions: 4, embed: async () => { inferenceCalls++; return [[1, 0, 0, 0]]; },
+    ...embedder, dimensions: 4, embed: async () => { inferenceCalls++; return [1, 0, 0, 0]; },
   };
   const mismatched = await new Search(store, qdrant, changedDimensions).search({ namespaces: ['global'], query: 'vector' });
   assert.equal(mismatched.degraded, true);
@@ -773,6 +775,27 @@ test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模
   await restarted.tick();
   assert.equal((await pool.query('SELECT name FROM index_generations WHERE active')).rows[0]?.name, generation);
   assert.equal((await qdrant.search(generation, [1, 0, 0], 100, globalScope)).find(row => row.id === memory.id)?.payload.version, 3);
+
+  // 空闲时丢失集合，重启探测后必须重建所有向量才能重新启用。
+  await qdrant.request(`/collections/${generation}`, 'DELETE');
+  const recovered = new Indexer(pool, qdrant, embedder);
+  await recovered.tick();
+  assert.equal((await pool.query('SELECT active FROM index_generations WHERE name=$1', [generation])).rows[0].active, false);
+  assert.equal((await pool.query('SELECT 1 FROM index_entries WHERE generation=$1', [generation])).rowCount, 0);
+  for (let i = 0; i < 60 && (await pool.query('SELECT 1 FROM index_jobs')).rowCount; i++) await recovered.tick();
+  assert.equal((await pool.query('SELECT active FROM index_generations WHERE name=$1', [generation])).rows[0].active, true);
+  assert.equal((await qdrant.search(generation, [1, 0, 0], 100, globalScope)).find(row => row.id === memory.id)?.payload.version, 3);
+
+  // 旧版本推理失败时，新写入已经重置了任务，不能再推迟新版本的索引。
+  await store.write('test', { ...fact(input.key, '等待推理的版本'), expected_version: 3 });
+  const failing = new Indexer(pool, qdrant, { ...embedder, embed: async () => {
+    await store.write('test', { ...fact(input.key, '并发保存的新版本'), expected_version: 4 });
+    throw new Error('synthetic inference failure');
+  } });
+  await assert.rejects(failing.tick(), /synthetic inference failure/);
+  const freshJob = await pool.query('SELECT attempts,available_at<=now() AS ready FROM index_jobs WHERE memory_id=$1', [memory.id]);
+  assert.deepEqual(freshJob.rows[0], { attempts: 0, ready: true });
+  await recovered.tick();
 });
 test('新集合登记任务失败时整体回滚，下一轮仍会登记全部事实', async () => {
   const embedder = syntheticEmbedder('synthetic-test-only-registration');
@@ -808,9 +831,9 @@ test('推理过程中发生删除不会把旧向量写回索引', async () => {
   const result = await store.write('test', input); const memory = result.memory as any;
   let first = true;
   const embedder = syntheticEmbedder('synthetic-test-only-next');
-  embedder.embed = async texts => {
+  embedder.embed = async () => {
     if (first) { first = false; await store.delete('racer', { id: memory.id, expected_version: 1, idempotency_key: randomUUID() }); }
-    return texts.map(() => [1, 0, 0]);
+    return [1, 0, 0];
   };
   const indexer = new Indexer(pool, qdrant, embedder);
   await indexer.tick();
@@ -853,6 +876,11 @@ test('向量在候选截断前过滤分区、子层级和全部标签，回查�
       `/collections/${name}/points/${target.id}`);
     assert.deepEqual(indexed.payload.namespace_paths, ['projects', 'projects/vector-filter', 'projects/vector-filter/home', 'projects/vector-filter/home/linux']);
     assert.deepEqual(indexed.payload.device_tags, ['desk-a', 'laptop-b']);
+    // 集合格式允许数字点 ID 和缺少版本的 payload，这些点不是当前记忆。
+    await qdrant.request(`/collections/${name}/points?wait=true`, 'PUT', { points: [
+      { id: 123, vector: [1, 0, 0], payload: { ...indexed.payload, version: 1 } },
+      { id: randomUUID(), vector: [1, 0, 0], payload: { ...indexed.payload, version: null } },
+    ] });
     await qdrant.request(`/collections/${name}/points?wait=true`, 'PUT', { points: Array.from({ length: 110 }, () => ({
       id: randomUUID(), vector: [1, 0, 0], payload: { version: 1, namespace: 'projects/vector-filter/home-other',
         namespace_paths: ['projects', 'projects/vector-filter', 'projects/vector-filter/home-other'], tags: ['linux', 'unraid'], type: 'decision' },
@@ -881,9 +909,40 @@ test('向量在候选截断前过滤分区、子层级和全部标签，回查�
   }
 });
 
+test('reset-index 只删除数据库登记的集合，保留事实并重新登记任务', async t => {
+  const indexed = collectionName(syntheticEmbedder('reset-index'));
+  const other = collectionName(syntheticEmbedder('another-instance'));
+  await qdrant.ensure(other, 3);
+  t.after(() => qdrant.request<void>(`/collections/${other}`, 'DELETE'));
+  await qdrant.ensure(indexed, 3);
+  await pool.query('INSERT INTO index_generations(name,model,dtype,dimensions) VALUES($1,$2,$3,3)', [indexed, 'test', 'test']);
+  const saved = fact('reset-index.example');
+  await store.write('reset-test', saved);
+  const before = (await pool.query('SELECT count(*) FROM memories')).rows[0].count;
+  function reset(...args: string[]) {
+    return spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.js', import.meta.url)), 'reset-index', ...args],
+      { encoding: 'utf8', timeout: 30_000 });
+  }
+  const unconfirmed = reset();
+  assert.equal(unconfirmed.status, 1);
+  assert.match(unconfirmed.stderr, /--confirm/);
+  assert((await qdrant.collectionNames()).includes(indexed));
+  const result = reset('--confirm');
+  assert.equal(result.status, 0, result.stderr);
+  const remaining = await qdrant.collectionNames();
+  assert(remaining.includes(other));
+  assert(!remaining.includes(indexed));
+  assert.equal((await pool.query('SELECT name FROM index_generations')).rowCount, 0);
+  assert.equal((await pool.query('SELECT count(*) FROM memories')).rows[0].count, before);
+  assert.equal((await store.get({ namespace: saved.namespace, key: saved.key })).content, saved.content);
+  assert.equal((await pool.query('SELECT count(*) FROM index_jobs WHERE NOT failed')).rows[0].count, before);
+});
+
 test('整理 API 只发送所选当前事实，返回建议不写库，并处理错误/超时/非法响应', async () => {
   const input = fact('test.organize', '选中的合成事实');
-  const result = await store.write('test', input); const memory = result.memory as any;
+  const memory = (await store.write('test', input)).memory as { id: string };
+  const second = (await store.write('test', fact('test.organize.second'))).memory as { id: string };
+  const ids = [second.id.toUpperCase(), memory.id, second.id];
   let mode = 'valid'; let calls = 0;
   const mock = createServer(async (req, res) => {
     calls++; assert.equal(req.url, '/v1/chat/completions');
@@ -891,7 +950,8 @@ test('整理 API 只发送所选当前事实，返回建议不写库，并处理
     const data = JSON.parse(body);
     assert.equal(data.stream, false); assert.equal(data.model, 'synthetic-model');
     assert(!body.includes('synthetic:test')); assert(!body.includes('未选择的合成事实'));
-    const facts = JSON.parse(data.messages[1].content); assert.equal(facts.length, 1); assert.equal(facts[0].id, memory.id);
+    const facts = JSON.parse(data.messages[1].content) as { id: string }[];
+    assert.deepEqual(facts.map(fact => fact.id), [second.id, memory.id]);
     if (mode === 'slow') { setTimeout(() => res.end('{}'), 100); return; }
     if (mode === 'error') { res.writeHead(500).end('{}'); return; }
     res.setHeader('Content-Type', 'application/json');
@@ -902,11 +962,14 @@ test('整理 API 只发送所选当前事实，返回建议不写库，并处理
   const settings = { ...cfg, organizeEnabled: true, llmBase: `http://127.0.0.1:${addr.port}/v1`, llmKey: 'synthetic-test', llmModel: 'synthetic-model' };
   try {
     await store.write('test', fact('test.not-selected', '未选择的合成事实'));
-    const suggestions = await organize(store, settings, [memory.id]); assert.equal(suggestions.applied, false);
+    const suggestions = await organize(pool, settings, ids);
+    assert.equal(suggestions.applied, false);
+    assert.deepEqual(suggestions.input_versions.map(fact => fact.id), [second.id, memory.id]);
     assert.equal((await store.get({ id: memory.id })).content, input.content);
-    for (mode of ['error', 'invalid', 'unknown', 'slow']) await assert.rejects(organize(store, settings, [memory.id], mode === 'slow' ? 10 : 1000));
+    for (mode of ['error', 'invalid', 'unknown', 'slow']) await assert.rejects(organize(pool, settings, ids, mode === 'slow' ? 10 : 1000));
     const beforeDisabled = calls;
-    await assert.rejects(organize(store, { ...settings, organizeEnabled: false }, [memory.id]));
+    await assert.rejects(organize(pool, { ...settings, organizeEnabled: false }, [memory.id]));
+    await assert.rejects(organize(pool, settings, [memory.id, randomUUID()]), { code: 'memory_not_found' });
     assert.equal(calls, beforeDisabled);
   } finally { await new Promise<void>(resolve => { mock.close(() => resolve()); mock.closeAllConnections(); }); }
 });

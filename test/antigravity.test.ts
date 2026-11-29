@@ -20,6 +20,8 @@ test('Antigravity 独立安装保留其他 Hook、使用 SessionStart 与 inject
     assert.equal(await readFile(join(home, 'skills/shared-memory/SKILL.md'), 'utf8'),
       await readFile(join(root, 'skills/shared-memory/SKILL.md'), 'utf8'));
     const first = await readFile(hooksPath, 'utf8');
+    const previousNode = process.platform === 'win32' ? 'C:/previous/bin/node.exe' : '/previous/bin/node';
+    await writeFile(hooksPath, first.replaceAll(process.execPath.replaceAll('\\', '/'), previousNode));
     install(home, '--hooks', 'on');
     assert.equal(await readFile(hooksPath, 'utf8'), first);
 
@@ -68,6 +70,14 @@ test('Antigravity 配置损坏时拒绝部分安装', async () => {
     assert.throws(() => install(home, '--hooks', 'on'));
     await assert.rejects(access(join(home, 'AGENTS.md')));
     await assert.rejects(access(join(home, 'skills/shared-memory/SKILL.md')));
+
+    const custom = JSON.stringify({ 'uni-memory-context': { SessionStart: [{ type: 'command', command: 'echo custom' }] } });
+    await writeFile(join(home, 'hooks.json'), custom);
+    for (const mode of ['on', 'off']) {
+      assert.throws(() => install(home, '--hooks', mode));
+      assert.equal(await readFile(join(home, 'hooks.json'), 'utf8'), custom);
+      await assert.rejects(access(join(home, 'AGENTS.md')));
+    }
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 

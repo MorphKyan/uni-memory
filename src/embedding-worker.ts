@@ -7,11 +7,8 @@ env.allowLocalModels = false;
 const session_options = { intraOpNumThreads: 2, interOpNumThreads: 1 };
 let extractor: Awaited<ReturnType<typeof pipeline<'feature-extraction'>>> | undefined;
 let gemma: { model: Awaited<ReturnType<typeof AutoModel.from_pretrained>>; tokenizer: Awaited<ReturnType<typeof AutoTokenizer.from_pretrained>> } | undefined;
-async function embed(texts: string[], query: boolean) {
+async function embed(text: string, query: boolean) {
   if (!gemma && !extractor) parentPort!.postMessage({ state: 'loading' });
-  const prefixed = texts.map(text => name === 'e5' ? `${query ? 'query' : 'passage'}: ${text}`
-    : name === 'bge' ? `${query ? '为这个句子生成表示以用于检索相关文章：' : ''}${text}`
-    : `${query ? 'task: search result | query: ' : 'title: none | text: '}${text}`);
   if (name === 'gemma2') {
     if (!gemma) {
       const config = await AutoConfig.from_pretrained(repo) as Awaited<ReturnType<typeof AutoConfig.from_pretrained>> & { vision_config: unknown; audio_config: unknown };
@@ -20,27 +17,27 @@ async function embed(texts: string[], query: boolean) {
       const tokenizer = await AutoTokenizer.from_pretrained(repo);
       gemma = { model, tokenizer };
     }
-    const output = await gemma.model(await gemma.tokenizer(prefixed, { padding: true, truncation: true, max_length: 512 }));
-    return output.sentence_embedding.normalize(2, -1).tolist() as number[][];
+    const prompt = query ? 'task: search result | query: ' : 'title: none | text: ';
+    const output = await gemma.model(await gemma.tokenizer([prompt + text], { padding: true, truncation: true, max_length: 512 }));
+    return (output.sentence_embedding.normalize(2, -1).tolist() as number[][])[0];
   }
   extractor ??= await pipeline('feature-extraction', repo, { device: 'cpu', dtype, session_options });
-  const output = await extractor(prefixed, { pooling: name === 'bge' ? 'cls' : 'mean', normalize: true });
-  return output.tolist() as number[][];
+  const prompt = name === 'e5' ? (query ? 'query: ' : 'passage: ') : (query ? '为这个句子生成表示以用于检索相关文章：' : '');
+  const output = await extractor([prompt + text], { pooling: name === 'bge' ? 'cls' : 'mean', normalize: true });
+  return (output.tolist() as number[][])[0];
 }
 let queue = Promise.resolve();
-parentPort!.on('message', (message: { id: number; texts: string[]; query: boolean }) => {
+parentPort!.on('message', (message: { id: number; text: string; query: boolean }) => {
   queue = queue.then(async () => {
     try {
-      const vectors = await embed(message.texts, message.query);
-      parentPort!.postMessage({ state: 'ready' });
-      parentPort!.postMessage({ id: message.id, vectors });
+      const vector = await embed(message.text, message.query);
+      parentPort!.postMessage({ id: message.id, vector });
     }
     catch (error) {
       const errorMessage = error instanceof Error ? error.message : '';
       const code = /unsupported|unrecognized|unknown model type/i.test(errorMessage) ? 'unsupported_model_architecture'
         : /fetch|download|network|connect|timed? ?out|status.?code/i.test(errorMessage) ? 'model_download_failed'
         : /not found|404|no such file/i.test(errorMessage) ? 'model_files_not_found' : 'model_load_or_inference_failed';
-      parentPort!.postMessage({ state: 'failed', error: code });
       parentPort!.postMessage({ id: message.id, error: code });
     }
   });

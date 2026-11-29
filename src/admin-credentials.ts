@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { hash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Secret, TOTP } from 'otpauth';
 import { z } from 'zod';
@@ -9,8 +9,6 @@ export const adminSecret = z.object({
   password_hash: z.string().regex(/^[a-f0-9]{128}$/),
   totp_secret: z.string().regex(/^[A-Z2-7]{32}$/),
 }).strict();
-
-export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 
 function derivePassword(password: string, salt: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -30,15 +28,15 @@ export async function generateAdminSecret(password: string) {
 export function loadAdminCredentials(username: string, path: string) {
   const secret = adminSecret.parse(JSON.parse(readFileSync(path, 'utf8')));
   const expected = Buffer.from(secret.password_hash, 'hex');
-  const nameHash = Buffer.from(digest(adminUsername.parse(username)), 'hex');
+  const nameHash = hash('sha256', adminUsername.parse(username), 'buffer');
   const totp = new TOTP({ secret: Secret.fromBase32(secret.totp_secret) });
   return {
     username,
-    generation: digest(JSON.stringify([username, secret.salt, secret.password_hash, secret.totp_secret])),
-    secretId: digest(secret.totp_secret),
+    generation: hash('sha256', JSON.stringify([username, secret.salt, secret.password_hash, secret.totp_secret])),
+    secretId: hash('sha256', secret.totp_secret),
     async verify(name: string, password: string, code: string) {
       const passwordMatches = timingSafeEqual(await derivePassword(password, secret.salt), expected);
-      const nameMatches = timingSafeEqual(Buffer.from(digest(name), 'hex'), nameHash);
+      const nameMatches = timingSafeEqual(hash('sha256', name, 'buffer'), nameHash);
       const timestamp = Date.now();
       const delta = totp.validate({ token: code, timestamp, window: 1 });
       if (passwordMatches && nameMatches && delta !== null) return Math.floor(timestamp / 30_000) + delta;

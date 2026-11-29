@@ -2,7 +2,6 @@
 import { onMounted, ref } from 'vue';
 import { RefreshCw } from '@lucide/vue';
 import Button from '../components/Button.vue';
-import Input from '../components/Input.vue';
 import { api, errorText, type Namespace } from '../api';
 import { dateLabel } from '../ui';
 
@@ -15,7 +14,7 @@ interface Status {
   qdrant: string;
   search_mode: string;
   embedding: { model: string | null; state: string };
-  memories: { active: number; pinned: number; expired: number; last_updated_at: string | null } | null;
+  memories: { active: number; pinned: number; expired: number } | null;
   index: { indexed: number; total: number; queued: number; failed: number } | null;
 }
 
@@ -59,7 +58,7 @@ onMounted(async () => {
     <p v-if="loading" class="mb-4 text-sm text-muted-foreground" role="status">正在检查服务状态…</p>
     <form class="panel filter-bar mb-6" @submit.prevent="refresh">
       <label class="form-label grow">记忆统计分区
-        <Input v-model="namespace" list="status-partitions" required />
+        <input class="field" v-model="namespace" list="status-partitions" required />
         <datalist id="status-partitions"><option v-for="item in namespaces" :key="item.namespace" :value="item.namespace" /></datalist>
       </label>
       <label class="check-label"><input v-model="descendants" type="checkbox">包含子分区</label>

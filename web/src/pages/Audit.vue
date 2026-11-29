@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import Button from '../components/Button.vue';
-import Input from '../components/Input.vue';
 import Modal from '../components/Modal.vue';
 import { api, errorText } from '../api';
 import { dateLabel } from '../ui';
@@ -62,7 +61,7 @@ onMounted(() => void load());
         <label class="form-label">时间范围<select v-model="filters.days" class="field"><option v-for="days in [1, 7, 30, 90, 365]" :key="days" :value="String(days)">最近 {{ days }} 天</option></select></label>
         <label class="form-label">入口<select v-model="filters.channel" class="field"><option value="">全部入口</option><option v-for="(label, code) in channelLabels" :key="code" :value="code">{{ label }}</option></select></label>
         <label class="form-label">结果<select v-model="filters.outcome" class="field"><option value="">全部结果</option><option v-for="(label, code) in outcomeLabels" :key="code" :value="code">{{ label }}</option></select></label>
-        <label class="form-label grow">客户端<Input v-model="filters.client" maxlength="256" placeholder="按客户端标识匹配" /></label>
+        <label class="form-label grow">客户端<input class="field" v-model="filters.client" maxlength="256" placeholder="按客户端标识匹配" /></label>
         <Button variant="outline" type="submit" :disabled="loading">查询</Button>
       </form>
       <div v-if="Object.keys(summary).length" class="inline-notice flex flex-wrap gap-4 border-b border-border">

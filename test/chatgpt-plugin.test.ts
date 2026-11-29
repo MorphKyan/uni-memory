@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 test('ChatGPT 插件打包校验连接地址、拒绝覆盖并包含完整记忆规则', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'chatgpt-plugin-'));
   const script = fileURLToPath(new URL('../../scripts/build-chatgpt-plugin.mjs', import.meta.url));
-  const output = join(directory, 'plugin');
+  const output = join(directory, 'build', 'plugin');
   const run = (url = 'https://memory.example.com/mcp', client = 'chatgpt-personal') =>
     execFileSync(process.execPath, [script, '--mcp-url', url, '--client-id', client, '--output', output], { stdio: 'pipe' });
   try {

@@ -2,7 +2,6 @@
 import { computed, onMounted, ref } from 'vue';
 import { Copy, KeyRound, Plus } from '@lucide/vue';
 import Button from '../components/Button.vue';
-import Input from '../components/Input.vue';
 import Modal from '../components/Modal.vue';
 import { api, ApiError, errorText } from '../api';
 import { dateInput, dateLabel } from '../ui';
@@ -175,7 +174,7 @@ const status = (row: Bearer) => row.revoked_at ? '已撤销' : Date.parse(row.ex
   <Modal v-model="open" :title="titles[action]" :description="descriptions[action]" :busy="busy">
     <form class="grid gap-4" @submit.prevent="submit">
       <template v-if="hasForm">
-        <label class="form-label">客户端标识<Input v-model="form.client" maxlength="80" required /></label>
+        <label class="form-label">客户端标识<input class="field" v-model="form.client" maxlength="80" required /></label>
         <fieldset class="grid gap-2">
           <legend class="mb-2 text-sm font-medium">权限</legend>
           <label v-for="option in scopes" :key="option.id" class="check-label">

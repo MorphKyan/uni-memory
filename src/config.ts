@@ -1,14 +1,17 @@
 import { createRequire } from 'node:module';
+import { isIPv4 } from 'node:net';
 import { z } from 'zod';
 
 export const appVersion: string = createRequire(import.meta.url)('../../package.json').version;
 
 export function config(env: NodeJS.ProcessEnv = process.env) {
   const publicUrl = new URL(env.PUBLIC_URL ?? 'http://127.0.0.1:3000');
-  const octets = publicUrl.hostname.split('.').map(Number);
-  const privateIpv4 = octets.length === 4 && octets.every(n => Number.isInteger(n) && n >= 0 && n <= 255)
-    && (octets[0] === 10 || (octets[0] === 172 && octets[1]! >= 16 && octets[1]! <= 31) || (octets[0] === 192 && octets[1] === 168));
-  const lanHttp = env.ALLOW_INSECURE_LAN_HTTP === 'true' && privateIpv4 && env.OAUTH_ENABLED !== 'true';
+  const oauthEnabled = env.OAUTH_ENABLED === 'true';
+  const [first, second = 0] = publicUrl.hostname.split('.').map(Number);
+  const privateIpv4 = isIPv4(publicUrl.hostname) && (
+    first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168)
+  );
+  const lanHttp = env.ALLOW_INSECURE_LAN_HTTP === 'true' && privateIpv4 && !oauthEnabled;
   if (publicUrl.pathname !== '/' || publicUrl.search || publicUrl.hash || publicUrl.username || publicUrl.password
     || !['http:', 'https:'].includes(publicUrl.protocol)
     || (publicUrl.protocol !== 'https:' && !['127.0.0.1', 'localhost', '[::1]'].includes(publicUrl.hostname) && !lanHttp)) {
@@ -31,7 +34,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     model: env.EMBEDDING_MODEL || undefined,
     modelDtype: env.EMBEDDING_DTYPE || undefined,
     modelCache: env.MODEL_CACHE ?? './.cache/models',
-    oauthEnabled: env.OAUTH_ENABLED === 'true',
+    oauthEnabled,
     deploymentToken: env.DEPLOYMENT_TOKEN || undefined,
     jwksPath: env.OAUTH_JWKS_PATH ?? './.secrets/jwks.json',
     cookieKey: env.OAUTH_COOKIE_KEY,

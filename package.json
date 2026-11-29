@@ -8,7 +8,7 @@
   },
   "scripts": {
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build": "node node_modules/typescript-native/bin/tsc -p tsconfig.json && npm run build:web",
+    "build": "tsc -p tsconfig.json && npm run build:web",
     "build:web": "npm run check:web && vite build --config web/vite.config.ts && vite build --config web/vite.config.ts --mode journal",
     "check:web": "vue-tsc --noEmit -p web/tsconfig.json",
     "admin:setup": "node dist/src/admin-setup.js",
@@ -46,7 +46,6 @@
     "reka-ui": "2.12.0",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
-    "typescript-native": "npm:typescript@7.0.2",
     "vite": "8.4.0",
     "vue": "3.5.46",
     "vue-router": "5.5.3",

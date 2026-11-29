@@ -23,19 +23,24 @@ interface Services { store: Store; search: Search; qdrant: Qdrant; cfg: Config; 
 export function rateLimit(limit: number): RequestHandler {
   const clients = new Map<string, { count: number; until: number }>();
   return (req, res, next) => {
-    const now = Date.now();
+    const now = performance.now();
     const key = req.ip ?? 'unknown';
+    // 固定窗口按创建顺序到期，到第一个有效窗口即可停止清理。
+    for (const [ip, window] of clients) {
+      if (window.until > now) break;
+      clients.delete(ip);
+    }
     let record = clients.get(key);
-    if (!record || record.until <= now) {
-      if (clients.size >= 10000) for (const [id, item] of clients) if (item.until <= now) clients.delete(id);
-      if (clients.size >= 10000) { res.locals.auditError = 'rate_limited'; res.status(429).json({ error: 'rate_limited' }); return; }
+    if (!record && clients.size < 10_000) {
       record = { count: 0, until: now + 60_000 };
       clients.set(key, record);
     }
-    if (++record.count > limit) {
+    if (!record || ++record.count > limit) {
       res.locals.auditError = 'rate_limited';
-      res.setHeader('Retry-After', Math.ceil((record.until - now) / 1000));
-      res.status(429).json({ error: 'rate_limited' }); return;
+      const until = record?.until ?? clients.values().next().value!.until;
+      res.setHeader('Retry-After', Math.ceil((until - now) / 1000));
+      res.status(429).json({ error: 'rate_limited' });
+      return;
     }
     next();
   };
@@ -48,7 +53,6 @@ export function createApp(services: Services) {
   const status = new MemoryStatus(store, qdrant, services.embedder);
   const journal = new Journal(store.pool);
   app.disable('x-powered-by');
-  app.set('query parser', 'simple');
   if (cfg.trustProxy.length) app.set('trust proxy', cfg.trustProxy);
   app.use(auditRequests(store.pool));
   app.use(hostHeaderValidation(cfg.allowedHosts));
@@ -79,18 +83,19 @@ export function createApp(services: Services) {
     });
     mountOAuth(app, provider, cfg);
   }
-  app.use(['/v1', '/mcp'], authentication(store.pool, cfg.resource, provider, metadataUrl), express.json({ limit: '32kb', strict: true }));
+  app.use(['/v1', '/mcp'], authentication(store.pool, cfg.resource, provider, metadataUrl), express.json({ limit: '32kb' }));
   function scope(name: string): RequestHandler {
     return (_req, res, next) => { requireScope(res.locals.identity as Identity, name); next(); };
   }
   function queryScope(req: express.Request) {
-    const input = { ...req.query };
-    if (typeof input.namespaces === 'string') input.namespaces = [input.namespaces];
-    if (typeof input.tags === 'string') input.tags = [input.tags];
-    if (typeof input.device_tags === 'string') input.device_tags = [input.device_tags];
-    // GET 参数仅接受明确的 true/false，不将字符串 "false" 转成 true。
-    return { ...input, ...(input.include_descendants === 'true' ? { include_descendants: true }
-      : input.include_descendants === 'false' ? { include_descendants: false } : {}) };
+    const input: Record<string, unknown> = { ...req.query };
+    for (const key of ['namespaces', 'tags', 'device_tags']) {
+      if (typeof input[key] === 'string') input[key] = [input[key]];
+    }
+    if (input.include_descendants === 'true' || input.include_descendants === 'false') {
+      input.include_descendants = input.include_descendants === 'true';
+    }
+    return input;
   }
   function memoryRead(operation: string, run: (req: express.Request, audit: MemoryAudit) => Promise<unknown>): RequestHandler {
     return async (req, res) => {

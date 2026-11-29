@@ -2,7 +2,6 @@
 import { onMounted, onUnmounted, ref } from 'vue';
 import { Activity, ArrowRight, Database, History, KeyRound, Layers3, LogOut } from '@lucide/vue';
 import Button from './components/Button.vue';
-import Input from './components/Input.vue';
 import { api, ApiError, errorText, session } from './api';
 
 const loading = ref(true);
@@ -11,7 +10,6 @@ const form = ref({ username: '', password: '', code: '' });
 const loginError = ref('');
 const busy = ref(false);
 const remaining = ref(0);
-let retryAt = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
 const navigation = [
   { label: '记忆库', to: '/memories', icon: Database },
@@ -30,10 +28,7 @@ async function checkSession() {
   finally { loading.value = false; }
 }
 
-onMounted(() => {
-  void checkSession();
-  timer = setInterval(() => { remaining.value = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000)); }, 250);
-});
+onMounted(checkSession);
 onUnmounted(() => clearInterval(timer));
 
 async function login() {
@@ -46,7 +41,11 @@ async function login() {
     loginError.value = errorText(error);
     if (error instanceof ApiError && error.retryAfter > 0) {
       remaining.value = error.retryAfter;
-      retryAt = Date.now() + remaining.value * 1000;
+      const retryAt = Date.now() + remaining.value * 1000;
+      timer = setInterval(() => {
+        remaining.value = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+        if (!remaining.value) clearInterval(timer);
+      }, 1000);
     }
   } finally {
     form.value.password = '';
@@ -78,10 +77,10 @@ async function logout() {
       <div class="rounded-xl border border-border bg-background px-6 py-7 sm:px-8">
         <h1 class="text-2xl font-semibold tracking-tight">登录管理台</h1>
         <form class="mt-6 grid gap-4" @submit.prevent="login">
-          <label class="form-label">用户名<Input v-model="form.username" autocomplete="username" maxlength="80" required /></label>
-          <label class="form-label">密码<Input v-model="form.password" type="password" autocomplete="current-password" maxlength="1024" required /></label>
+          <label class="form-label">用户名<input class="field" v-model="form.username" autocomplete="username" maxlength="80" required /></label>
+          <label class="form-label">密码<input class="field" v-model="form.password" type="password" autocomplete="current-password" maxlength="1024" required /></label>
           <label class="form-label">验证器动态码
-            <Input v-model="form.code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 位数字" required />
+            <input class="field" v-model="form.code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 位数字" required />
           </label>
           <p v-if="loginError" class="error-text" role="alert">{{ loginError }}</p>
           <p v-if="sessionError" class="error-text" role="alert">{{ sessionError }}</p>

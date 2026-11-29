@@ -36,10 +36,17 @@ export const listSchema = z.object({
   limit: z.number().int().min(1).max(100).default(50),
   cursor: z.string().min(1).max(512).regex(/^[A-Za-z0-9_-]+$/).optional(),
 }).strict();
-const cursorSchema = z.object({ created_at: z.iso.datetime(), id: z.uuid() }).strict();
-export function decodeListCursor(cursor: string) {
-  try { return cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))); }
+export const listCursor = z.object({ created_at: z.iso.datetime().refine(value => !value.startsWith('0000')), id: z.uuid() }).strict();
+export function decodeCursor<T>(cursor: string | undefined, schema: z.ZodType<T>) {
+  if (cursor === undefined) return null;
+  try { return schema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))); }
   catch { throw new AppError(400, 'invalid_cursor'); }
+}
+export function paginate<T>(rows: T[], count: number, position: (row: T) => unknown) {
+  const items = rows.slice(0, count);
+  const next_cursor = rows.length > count
+    ? Buffer.from(JSON.stringify(position(items.at(-1)!))).toString('base64url') : null;
+  return { items, next_cursor };
 }
 export function rejectSecrets(value: unknown) {
   const string = JSON.stringify(value);

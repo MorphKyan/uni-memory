@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { transaction } from './db.js';
-import { AppError, rejectSecrets } from './validation.js';
+import { AppError, decodeCursor, paginate, rejectSecrets } from './validation.js';
 
 const date = z.iso.date().refine(value => !value.startsWith('0000'));
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
@@ -38,18 +38,6 @@ export const journalEventsSchema = z.object({
 
 const recordCursor = z.tuple([date, time, z.uuid()]);
 const eventCursor = z.tuple([date, z.uuid()]);
-
-function decodeCursor<T>(value: string | undefined, schema: z.ZodType<T>) {
-  if (!value) return null;
-  try { return schema.parse(JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))); }
-  catch { throw new AppError(400, 'invalid_cursor'); }
-}
-
-function paginate<T>(rows: T[], count: number, position: (row: T) => unknown) {
-  const items = rows.slice(0, count);
-  return { items, next_cursor: rows.length > count
-    ? Buffer.from(JSON.stringify(position(items.at(-1)!))).toString('base64url') : null };
-}
 
 interface JournalEvent {
   id: string;

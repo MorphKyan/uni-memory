@@ -22,3 +22,12 @@ docker compose exec -T app node dist/src/cli.js token-create my-client memory:re
 ```
 
 令牌存入客户端的私密配置。OAuth 接入需要配置 HTTPS 入口和客户端回调地址。
+
+## 开发验证
+
+运行 `npm ci` 和 `npm test` 构建服务端及两个 Web 入口，并执行常规测试。真实 PostgreSQL 与 Qdrant 集成测试使用单独的 Compose 文件，数据存放在测试容器的临时文件系统中。
+
+```sh
+docker compose -f compose.test.yaml up --build --exit-code-from app
+docker compose -f compose.test.yaml down
+```
