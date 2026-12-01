@@ -59,6 +59,9 @@ test('安装 Hook 保留其他设置及处理器，重复安装不累积，关�
       }
       if (event.hook_event_name === 'SubagentStart') {
         assert(output.additionalContext.includes('子任务独立确认 namespace'));
+        assert(!output.additionalContext.includes('日记'));
+      } else {
+        assert(output.additionalContext.includes('收尾日记'));
       }
       assert(!output.additionalContext.includes('name: shared-memory'));
       assert(!output.additionalContext.includes('Shared Memory Policy v1'));

@@ -41,6 +41,6 @@ description: 使用 uni_memory MCP 检索和维护跨客户端长期记忆与日
 ```
 
 ## 4. 日记记录与回忆
-1. **核对**：用 `journal_events` 查找跨天事件 ID，用 `journal_read` 核对同事件或同日记录。
-2. **写入**：每条记一次行动，用第三人称按「用户意图 → 执行者与行动 → 结果/待办」写 2～3 句；同行动补充原条（传 `id` 与 `expected_version`），新行动新增，使用 UUID 作为 `idempotency_key`。
+1. **收尾写入**：仅在主对话完成本轮工作、准备回复用户前，对有实质行动、决策或状态推进的轮次调用 `journal_write` 记一条第三人称摘要（2～3 句，按「用户意图 → 执行者与行动 → 结果/待办」），使用 UUID 作为 `idempotency_key`。
+2. **按需核对**：独立新行动直接写入；仅当延续历史事件、补充同行动原条（传 `id` 与 `expected_version`）或回忆历史时，调用 `journal_events` / `journal_read`。
 3. **句式示例**：「用户要求提交并推送项目工作区改动。Codex 已将提交 `abc1234` 推送至 `origin/master`，工作区干净，构建与常规测试通过。」

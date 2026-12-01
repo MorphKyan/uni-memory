@@ -62,6 +62,6 @@ export function createMcpServer(store: Store, search: Search, status: MemoryStat
   tool('memory_status', '统计指定 scope 的记忆数量并采样服务、数据库、向量库及索引状态（不触发模型加载）。', scopeSchema, 'memory:read', input => status.get(input));
   tool('journal_read', '按日期 day、事件 event_id、记录 record_id 或关键词 query 倒序检索日记，用 next_cursor 翻页。', journalReadSchema, 'memory:read', input => journal.read(input));
   tool('journal_events', '列举或搜索可跨客户端复用的日记事件 ID，用 next_cursor 翻页。', journalEventsSchema, 'memory:read', input => journal.events(input));
-  tool('journal_write', '记录或更新第三人称单次行动日记；写前核对已有记录，补充原条传 id 与 expected_version，关联事件传 event_id 或 event，使用 UUID 作为 idempotency_key。', journalWriteSchema, 'memory:write', input => journal.write(input));
+  tool('journal_write', '在准备回复用户前记录或更新第三人称行动日记；新行动直接写入，补充已有记录传 id 与 expected_version，关联事件传 event_id 或 event，使用 UUID 作为 idempotency_key。', journalWriteSchema, 'memory:write', input => journal.write(input));
   return server;
 }
