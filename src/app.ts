@@ -119,9 +119,10 @@ export function createApp({ cfg, store, qdrant, provider, embedder }: Services) 
   app.use((_req, res) => { res.status(404).json({ error: 'not_found' }); });
   const errors: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
     if (res.headersSent) { res.end(); return; }
+    const parseError = (error as { type?: string } | null)?.type;
     const { status, code } = error instanceof AppError ? error
-      : error instanceof z.ZodError || error instanceof SyntaxError ? { status: 400, code: 'invalid_input' }
-        : (error as { type?: string }).type === 'entity.too.large' ? { status: 413, code: 'request_too_large' }
+      : error instanceof z.ZodError || parseError === 'entity.parse.failed' ? { status: 400, code: 'invalid_input' }
+        : parseError === 'entity.too.large' ? { status: 413, code: 'request_too_large' }
           : { status: 500, code: 'internal_error' };
     res.locals.auditError = code;
     if (error instanceof InsufficientScope) {

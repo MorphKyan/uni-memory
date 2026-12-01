@@ -63,6 +63,6 @@ npm run plugin:build:antigravity -- --output /new/path/uni-memory-antigravity --
 ## 通用安装原则
 
 1. `--hooks auto` 无法确认宿主支持时会保留已有 Hook 配置。使用 `--hooks off` 可移除独立安装的启动处理器。MCP 连接由客户端另行配置。
-2. 安装器在修改已有 `AGENTS.md` 或 Hook 配置前保留备份。重新安装会更新已安装 Hook 的 Node 路径，并保留自定义处理器。遇到 Antigravity 同名自定义 Hook 或配置结构异常时，安装器会在写入前报告冲突。
+2. 安装器在修改已有 `AGENTS.md` 或 Hook 配置前保留备份。带 `// uni-memory:context-hook` 文件头的独立安装可直接更新 Node 路径，安装器会保留其他处理器。早期安装缺少文件头时，请先移除旧的启动处理器和脚本，再运行安装器。遇到 Antigravity 同名自定义 Hook 或配置结构异常时，安装器会在写入前报告冲突。
 3. 独立安装与原生插件二选一，避免叠加重复 Hook。安装文件成功、宿主已信任与实际事件已触发分别报告，不混为已启用。
 4. 与仅供 ChatGPT OAuth 的 `npm run plugin:build`（`scripts/build-chatgpt-plugin.mjs`）分开；不向 ChatGPT 包加入本地命令 Hook。

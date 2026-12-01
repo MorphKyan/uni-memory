@@ -47,7 +47,7 @@ if (url) {
   } else if (authMode === 'oauth') {
     server.oauth = { clientId: options['client-id'] };
   }
-  await writeJson(join(output, 'mcp_config.json'), { mcpServers: { memory: server } });
+  await writeJson(join(output, 'mcp_config.json'), { mcpServers: { uni_memory: server } });
 }
 
 console.log(`已生成 Antigravity 插件：${output}。${url ? '已包含 mcp_config.json；' : '请在 ~/.gemini/config/mcp_config.json 或 .agents/mcp_config.json 中配置 MCP 连接；'}可通过 Antigravity Customizations 或 ~/.gemini/config/plugins 加载。`);

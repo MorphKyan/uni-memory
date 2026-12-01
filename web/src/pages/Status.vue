@@ -20,7 +20,7 @@ interface Status {
 
 const labels: Record<string, string> = {
   ok: '正常', degraded: '降级运行', unavailable: '不可用', ready: '就绪', disabled: '未启用',
-  unloaded: '尚未加载', loading: '正在加载', failed: '失败', unknown: '未知', hybrid: '混合检索', keyword: '关键词检索',
+  unloaded: '尚未加载', loading: '正在加载', failed: '失败', hybrid: '混合检索', keyword: '关键词检索',
 };
 const data = ref<Status | null>(null);
 const namespace = ref('global');

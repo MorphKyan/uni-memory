@@ -8,13 +8,12 @@ import { AppError } from './validation.js';
 import { listOAuthGrants, revokeOAuthGrant } from './oauth-grants.js';
 import { Journal } from './journal.js';
 import { migrate } from './migrations.js';
+import { enqueueAllIndexJobs, listIndexJobs, resetIndexJob } from './index-jobs.js';
 
 class UsageError extends Error {}
 
 const [command, ...args] = process.argv.slice(2);
 let pool: ReturnType<typeof createPool> | undefined;
-const enqueueAll = `INSERT INTO index_jobs(memory_id) SELECT id FROM memories ON CONFLICT(memory_id)
-  DO UPDATE SET attempts=0,failed=false,error_code=NULL,available_at=now()`;
 try {
   pool = createPool(process.env.DATABASE_URL);
   switch (command) {
@@ -60,7 +59,7 @@ try {
     case 'journal-events':
       console.log(JSON.stringify(await new Journal(pool).events(JSON.parse(args[0] ?? '{}')), null, 2)); break;
     case 'reindex':
-      await pool.query(enqueueAll);
+      await pool.query(enqueueAllIndexJobs);
       console.log('已登记全量重建任务');
       break;
     case 'reset-index': {
@@ -76,14 +75,18 @@ try {
           }
         }
         await client.query('DELETE FROM index_generations');
-        await client.query(enqueueAll);
+        await client.query(enqueueAllIndexJobs);
       });
-      console.log('已清空本项目向量索引并登记重建'); break;
+      console.log('已清空本项目向量索引并登记重建');
+      break;
     }
     case 'retry':
-      await pool.query('UPDATE index_jobs SET attempts=0,failed=false,error_code=NULL,available_at=now()');
-      console.log('已重置索引重试状态'); break;
-    case 'tasks': console.log(JSON.stringify((await pool.query('SELECT * FROM index_jobs ORDER BY available_at')).rows, null, 2)); break;
+      await pool.query(`UPDATE index_jobs SET ${resetIndexJob}`);
+      console.log('已重置索引重试状态');
+      break;
+    case 'tasks':
+      console.log(JSON.stringify(await listIndexJobs(pool), null, 2));
+      break;
     case 'organize':
       if (args.shift() !== '--allow-external') throw new UsageError('整理需显式提供 --allow-external 及记忆 ID');
       console.log(JSON.stringify(await organize(pool, config(), args), null, 2)); break;

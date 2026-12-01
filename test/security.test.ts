@@ -143,6 +143,7 @@ test('管理台默认关闭，独立 Bearer 可访问且权限不足触发质询
       pool: { query: async (sql: string, args: string[]) => ({
         rows: sql.includes('FROM client_tokens') ? [records.get(args[0]!)] : [],
       }) },
+      namespaces: async () => { throw new SyntaxError('synthetic server-side parse error'); },
       write: async (clientId: string) => { actors.push(clientId); return { status: 'created' }; },
     },
     provider: {
@@ -159,6 +160,14 @@ test('管理台默认关闭，独立 Bearer 可访问且权限不足触发质询
     assert.equal((await fetch(`${base}/admin/`)).status, 404);
     assert.equal((await fetch(`${base}/ui/login`, { method: 'POST' })).status, 404);
     assert.equal((await fetch(`${base}/v1/tasks`, { headers: { Cookie: 'uni_memory_admin=synthetic' } })).status, 401);
+    const malformed = await fetch(`${base}/v1/memories`, {
+      method: 'POST', headers: { Authorization: `Bearer ${writer}`, 'Content-Type': 'application/json' }, body: '{',
+    });
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await malformed.json(), { error: 'invalid_input' });
+    const internal = await fetch(`${base}/v1/namespaces`, { headers: { Authorization: `Bearer ${reader}` } });
+    assert.equal(internal.status, 500);
+    assert.deepEqual(await internal.json(), { error: 'internal_error' });
     const input = { namespace: 'global', key: 'synthetic.auth', type: 'fact', content: '合成事实', source: { reference: 'synthetic:test' }, idempotency_key: 'synthetic-auth-test' };
     const mcp = (token: string) => fetch(`${base}/mcp`, {
       method: 'POST', headers: {

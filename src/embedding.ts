@@ -6,13 +6,13 @@ const models = {
   bge: { repo: 'onnx-community/bge-small-zh-v1.5-ONNX', dimensions: 512, dtype: 'q8' },
   gemma2: { repo: 'onnx-community/embeddinggemma-2-ONNX', dimensions: 768, dtype: 'q4' },
 } as const;
-export interface EmbeddingStatus {
+interface EmbeddingStatus {
   state: 'unloaded' | 'loading' | 'ready' | 'failed';
   error_code: string | null;
 }
 export interface Embedder {
   model: string; dtype: string; dimensions: number;
-  readonly status?: EmbeddingStatus;
+  status: EmbeddingStatus;
   embed(text: string, query?: boolean): Promise<number[]>;
 }
 export function collectionName(embedder: Pick<Embedder, 'model' | 'dtype' | 'dimensions'>) {

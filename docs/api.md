@@ -139,7 +139,7 @@ REST 使用 `GET /v1/status?namespaces=global&namespaces=projects%2Funi-memory&i
 
 仅 memories 按 scope 统计；运行状态及 index 均反映整个实例，不受指定分区或标签过滤。分区仍不隔离读取权限。index.queued 包含尚未完成的普通、重试等待和删除任务，不含 failed 任务；覆盖率排除删除、过期及旧版本索引，依据 PostgreSQL 的 index_entries 登记，不逐条扫描 Qdrant 向量。
 
-embedding.state 为 `disabled`（未配置 Worker）、`unloaded`（尚未使用）、`loading`、`ready`、`failed`；不提供状态观测的测试或自定义 Embedder 返回 `unknown`。Worker 在加载、推理成功或失败时上报状态，退出时返回固定失败码。未配置模型时 search_mode=keyword、status=degraded，表示向量能力未启用，事实读写仍可用。
+`embedding.state` 可取 `disabled`（未配置 Worker）、`unloaded`（尚未使用）、`loading`、`ready`、`failed`。Worker 在加载、推理成功或失败时上报状态，退出时返回固定失败码。未配置模型时 `search_mode=keyword`、`status=degraded`，事实读写仍可用。
 
 统计字段来自同一 SQL 快照，外部依赖与 Worker 是各自采样，状态不保证下一次检索成功，也不保证 Qdrant 未在外部被修改。数据库统计失败时 memories/index 为 null，不伪装为零；Qdrant 故障仍保留数据库统计。鉴权也依赖 PostgreSQL，数据库完全不可达时请求可能先在鉴权阶段失败，此时使用 `/healthz` 和 `/readyz` 检查。接口不返回事实正文、来源或详细任务错误；后者继续通过管理员 `/v1/tasks` 查询。
 

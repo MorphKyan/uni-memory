@@ -1,6 +1,7 @@
 import express, { type RequestHandler } from 'express';
 import { requireScope, type Identity } from './auth.js';
 import { summarizeMemoryResult, type MemoryAudit } from './audit.js';
+import { listIndexJobs } from './index-jobs.js';
 import type { Journal } from './journal.js';
 import type { Search } from './search.js';
 import type { MemoryStatus } from './status.js';
@@ -63,7 +64,7 @@ export function createMemoryRouter(store: Store, search: Search, status: MemoryS
   router.post('/memories', write, memoryMutation('write'));
   router.post('/memories/delete', write, memoryMutation('delete'));
   router.get('/tasks', scope('memory:admin'), async (_req, res) => {
-    res.json((await store.pool.query('SELECT memory_id,attempts,failed,available_at,error_code FROM index_jobs ORDER BY available_at LIMIT 100')).rows);
+    res.json(await listIndexJobs(store.pool, 100));
   });
   router.post('/journal/records/search', read, async (req, res) => { res.json(await journal.read(req.body)); });
   router.post('/journal/events/search', read, async (req, res) => { res.json(await journal.events(req.body)); });

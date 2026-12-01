@@ -132,7 +132,7 @@ Antigravity 支持本地 stdio 和远程 Streamable HTTP。配置本地 MCP 时�
 node scripts/install-memory-policy.mjs --client antigravity
 ```
 
-- **原生插件打包**（生成 `plugin.json`、`rules/AGENTS.md`、`skills/shared-memory/SKILL.md`、`hooks.json`、`scripts/uni-memory-context.cjs`、`assets/logo.svg`）：
+- **原生插件打包**（生成 `plugin.json`、`rules/AGENTS.md`、`skills/shared-memory/SKILL.md`、`hooks.json`、`scripts/uni-memory-context.cjs`、`assets/logo.svg`，用 `--mcp-url` 附带 `uni_memory` 连接配置）：
 
 ```sh
 npm run plugin:build:antigravity -- --output /new/path/uni-memory-antigravity

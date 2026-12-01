@@ -34,22 +34,24 @@ export class Search {
        AND (content ILIKE $7 OR key ILIKE $7 OR similarity(content,$6)>0.08)
        ORDER BY (key=$6) DESC,(content ILIKE $7) DESC,similarity(content,$6) DESC,updated_at DESC,id LIMIT 100`,
       [...scope, data.query, `%${escaped}%`]))).rows;
-    let reason: string | null = this.embedder ? null : 'embedding_not_configured';
-    let vectorHits: Awaited<ReturnType<Qdrant['search']>> = [];
     const embedder = this.embedder;
+    let reason: string | null = embedder ? 'vector_unavailable' : 'embedding_not_configured';
+    let vectorHits: Awaited<ReturnType<Qdrant['search']>> = [];
     if (embedder) {
       try {
         const generation = collectionName(embedder);
         const active = await measure('postgresql', () => this.store.pool.query(
           'SELECT 1 FROM index_generations WHERE active AND name=$1', [generation]));
-        if (!active.rowCount) throw new Error('index_not_ready');
-        let timer: NodeJS.Timeout | undefined;
-        const vector = await measure('embedding', () => Promise.race([
-          embedder.embed(data.query, true),
-          new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('vector_timeout')), 5000); }),
-        ]).finally(() => clearTimeout(timer)));
-        vectorHits = await measure('qdrant', () => this.qdrant.search(generation, vector, 100, data));
-      } catch { reason = 'vector_unavailable'; }
+        if (active.rowCount) {
+          let timer: NodeJS.Timeout | undefined;
+          const vector = await measure('embedding', () => Promise.race([
+            embedder.embed(data.query, true),
+            new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('vector_timeout')), 5000); }),
+          ]).finally(() => clearTimeout(timer)));
+          vectorHits = await measure('qdrant', () => this.qdrant.search(generation, vector, 100, data));
+          reason = null;
+        }
+      } catch { /* 向量服务故障时沿用关键词结果。 */ }
     }
     const degraded = reason !== null;
     const candidates = [...new Set([...lexical.map(row => row.id), ...vectorHits.map(row => row.id)])];

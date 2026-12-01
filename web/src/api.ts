@@ -40,7 +40,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
   if (response.status === 204) return undefined as T;
   if (!response.ok) {
     const data = await response.json().catch(() => null);
-    const code = data?.error ?? data?.status ?? '';
+    const code = data?.error ?? '';
     if (response.status === 401 && priorSession && session.value === priorSession) session.value = null;
     throw new ApiError(response.status, code, data, Number(response.headers.get('Retry-After')) || 0);
   }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, writeFile, rm, access } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -28,7 +28,11 @@ test('安装 Hook 保留其他设置及处理器，重复安装不累积，关�
     const own = config.hooks.SessionStart[1];
     const previousNode = process.platform === 'win32' ? 'C:/previous/bin/node.exe' : '/previous/bin/node';
     await writeFile(path, first.replaceAll(process.execPath.replaceAll('\\', '/'), previousNode));
-    await writeFile(join(home, 'hooks/uni-memory-context.cjs'), '// 仅注入本地规则；不访问网络、凭据或会话历史。\n');
+    const script = join(home, 'hooks/uni-memory-context.cjs');
+    const currentScript = await readFile(script, 'utf8');
+    await writeFile(script, '// 仅注入本地规则；不访问网络、凭据或会话历史。\n');
+    assert.throws(() => install(home, '--client', 'codex', '--hooks', 'on'), /缺少安装标记/);
+    await writeFile(script, currentScript);
     install(home, '--client', 'codex', '--hooks', 'on');
     assert.equal(await readFile(path, 'utf8'), first);
     assert(new RegExp(own.matcher).test('compact'));
@@ -83,11 +87,17 @@ test('安装 Hook 保留其他设置及处理器，重复安装不累积，关�
 test('不明环境不安装 Hook；CodeBuddy 合并 settings；配置损坏时拒绝部分安装', async () => {
   const home = await mkdtemp(join(tmpdir(), 'memory-client-'));
   try {
+    const hookDirectory = join(home, 'hooks');
+    await mkdir(hookDirectory);
+    await writeFile(join(hookDirectory, 'uni-memory-context.cjs'), '// 自定义脚本\n');
     install(home, '--client', 'generic');
     await assert.rejects(access(join(home, 'hooks.json')));
     const settings = join(home, 'settings.json');
     const original = '{"language":"zh"}';
     await writeFile(settings, original);
+    install(home, '--client', 'codebuddy', '--hooks', 'auto');
+    assert.equal(await readFile(settings, 'utf8'), original);
+    await rm(join(hookDirectory, 'uni-memory-context.cjs'));
     install(home, '--client', 'codebuddy', '--hooks', 'off');
     assert.equal(await readFile(settings, 'utf8'), original);
     install(home, '--client', 'codebuddy', '--hooks', 'on');

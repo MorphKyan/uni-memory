@@ -833,6 +833,37 @@ test('新集合登记任务失败时整体回滚，下一轮仍会登记全部�
   }
 });
 
+test('已过期记忆的失败任务不阻止启用当前有效记忆的向量索引', async t => {
+  const schema = `index_expiry_${randomUUID().replaceAll('-', '')}`;
+  await pool.query(`CREATE SCHEMA ${schema}`);
+  const url = new URL(connection!);
+  url.searchParams.set('options', `-c search_path=${schema},public`);
+  const isolated = createPool(url.href);
+  t.after(async () => {
+    await isolated.end();
+    await pool.query(`DROP SCHEMA ${schema} CASCADE`);
+  });
+  await migrate(isolated);
+  const isolatedStore = new Store(isolated);
+  const embedder = syntheticEmbedder('expired-index-job');
+  const name = collectionName(embedder);
+  await qdrant.ensure(name, embedder.dimensions);
+  t.after(() => qdrant.request(`/collections/${name}`, 'DELETE'));
+  await isolated.query(`INSERT INTO index_generations(name,model,dtype,dimensions) VALUES($1,$2,$3,$4)`,
+    [name, embedder.model, embedder.dtype, embedder.dimensions]);
+  const expired = writtenMemory(await isolatedStore.write('test', { ...fact(), expires_at: '2000-01-01T00:00:00Z' }));
+  const current = writtenMemory(await isolatedStore.write('test', fact()));
+  await isolated.query('UPDATE index_jobs SET failed=true WHERE memory_id=$1', [expired.id]);
+
+  await new Indexer(isolated, qdrant, embedder).tick();
+
+  const status = await new MemoryStatus(isolatedStore, qdrant, embedder).get(globalScope);
+  assert.equal(status.search_mode, 'hybrid');
+  assert.equal(status.index?.indexed, 1);
+  assert.equal(status.index?.failed, 1);
+  assert.deepEqual((await qdrant.search(name, [1, 0, 0], 10, globalScope)).map(hit => hit.id), [current.id]);
+});
+
 test('推理过程中发生删除不会把旧向量写回索引', async () => {
   const input = fact('test.delete-during-index', '索引过程中的合成事实');
   const memory = writtenMemory(await store.write('test', input));

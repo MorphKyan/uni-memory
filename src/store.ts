@@ -4,6 +4,7 @@ import { AppError, decodeCursor, deleteSchema, listCursor, listSchema, memorySel
   paginate, rejectSecrets, writeSchema } from './validation.js';
 import { scopeFilter, scopeSchema, scopeValues, type MemoryScope } from './scope.js';
 import { transaction } from './db.js';
+import { enqueueIndexJob } from './index-jobs.js';
 
 export interface Memory {
   id: string; key: string; content: string; tags: string[]; device_tags: string[]; pinned: boolean;
@@ -19,10 +20,6 @@ export const visible = "deleted_at IS NULL AND (expires_at IS NULL OR expires_at
 export interface MemoryStatistics {
   memories: { active: number; pinned: number; expired: number; last_updated_at: string | null };
   index: { total: number; indexed: number; queued: number; failed: number; active_generation: string | null };
-}
-async function enqueue(client: PoolClient, id: string) {
-  await client.query(`INSERT INTO index_jobs(memory_id) VALUES ($1)
-    ON CONFLICT(memory_id) DO UPDATE SET attempts=0, failed=false, error_code=NULL, available_at=now()`, [id]);
 }
 function selectSources(memoryId: 'm.id' | '$1') {
   return `SELECT client_id,reference,excerpt,
@@ -154,7 +151,7 @@ export class Store {
         await client.query('INSERT INTO memory_events(memory_id, version, client_id, snapshot) VALUES($1,$2,$3,$4)',
           [memory.id, memory.version, actor, JSON.stringify(result)]);
       }
-      if (status !== 'merged') await enqueue(client, memory.id);
+      if (status !== 'merged') await enqueueIndexJob(client, memory.id);
       return { status, memory: result };
     });
   }
@@ -171,7 +168,7 @@ export class Store {
       await client.query(`UPDATE memories SET key=NULL,content=NULL,tags='{}',device_tags='{}',pinned=false,expires_at=NULL,
         namespace='global',type='fact',
         version=version+1,deleted_at=now(),updated_at=now() WHERE id=$1`, [data.id]);
-      await enqueue(client, data.id);
+      await enqueueIndexJob(client, data.id);
       return result;
     });
   }

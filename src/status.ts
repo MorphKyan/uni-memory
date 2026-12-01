@@ -14,7 +14,7 @@ export class MemoryStatus {
     ]);
     const embedding = this.embedder ? {
       model: this.embedder.model, dtype: this.embedder.dtype, dimensions: this.embedder.dimensions,
-      state: this.embedder.status?.state ?? 'unknown', error_code: this.embedder.status?.error_code ?? null,
+      state: this.embedder.status.state, error_code: this.embedder.status.error_code,
     } : { model: null, dtype: null, dimensions: null, state: 'disabled', error_code: null };
     const diagnostics = {
       checked_at: new Date().toISOString(), version: appVersion, uptime_seconds: Math.floor(process.uptime()),

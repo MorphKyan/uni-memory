@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { stringOptions } from './options.mjs';
-import { contextHookSource } from './plugin-build.mjs';
+import { contextHookSource, root } from './plugin-build.mjs';
 import { spawnSync } from 'node:child_process';
 import agentHooks from '../hooks/hooks.json' with { type: 'json' };
 import antigravityHooks from '../antigravity/hooks.json' with { type: 'json' };
@@ -25,7 +25,6 @@ const defaultHomes = {
   antigravity: process.env.ANTIGRAVITY_CONFIG_DIR ?? join(homedir(), '.gemini', 'config'),
 };
 const targetHome = resolve(values.home ?? defaultHomes[client]);
-const root = dirname(import.meta.dirname);
 
 async function optional(path) {
   try { return await readFile(path, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -45,23 +44,21 @@ if (previousSkill !== undefined && !previousSkill.includes('<!-- uni-memory:skil
   throw new Error('已有同名技能不属于本项目，请先处理命名冲突');
 }
 
-const begin = '<!-- uni-memory:begin -->'; const end = '<!-- uni-memory:end -->';
-const beginCount = previous.split(begin).length - 1; const endCount = previous.split(end).length - 1;
-if (beginCount !== endCount || beginCount > 1 || (beginCount && previous.indexOf(begin) > previous.indexOf(end))) {
+const begin = '<!-- uni-memory:begin -->';
+const end = '<!-- uni-memory:end -->';
+const start = previous.indexOf(begin);
+const stop = previous.indexOf(end);
+if ((start === -1) !== (stop === -1) || start > stop
+  || start !== previous.lastIndexOf(begin) || stop !== previous.lastIndexOf(end)) {
   throw new Error('现有记忆规则块边界异常，未修改文件');
 }
 const policy = (await readFile(join(root, 'docs', 'shared-memory-policy.md'), 'utf8')).trim();
 const block = `${begin}\n## 共享长期记忆\n\nuni_memory MCP 是跨客户端长期记忆的权威来源；配套技能为 shared-memory。\n\n${policy}\n${end}`;
-const next = beginCount
-  ? previous.slice(0, previous.indexOf(begin)) + block + previous.slice(previous.indexOf(end) + end.length)
+const next = start !== -1
+  ? previous.slice(0, start) + block + previous.slice(stop + end.length)
   : `${previous.trimEnd()}${previous.trim() ? '\n\n' : ''}${block}\n`;
 
 const hookScript = join(targetHome, 'hooks', 'uni-memory-context.cjs');
-const oldScript = client === 'generic' ? undefined : await optional(hookScript);
-if (oldScript !== undefined && !oldScript.startsWith('// uni-memory:context-hook')
-  && !oldScript.includes('仅注入本地规则；不访问网络、凭据或会话历史。')) {
-  throw new Error('已有同名 Hook 不属于本项目，未修改文件');
-}
 
 function shouldEnableHooks() {
   if (hookMode !== 'auto') return hookMode === 'on';
@@ -116,6 +113,10 @@ async function planHooks() {
   const path = join(targetHome, client === 'codebuddy' ? 'settings.json' : 'hooks.json');
   const text = await optional(path);
   if (!enabled && text === undefined) return;
+  const oldScript = await optional(hookScript);
+  if (oldScript !== undefined && !/^\/\/ uni-memory:context-hook\r?\n/.test(oldScript)) {
+    throw new Error('已有同名 Hook 缺少安装标记，未修改文件');
+  }
   const config = text === undefined ? {} : JSON.parse(text.replace(/^\uFEFF/, ''));
   if (!isObject(config)) throw new Error('Hook 配置结构无效');
   const original = structuredClone(config);
@@ -133,7 +134,7 @@ async function planHooks() {
   if (client === 'antigravity') mergeAntigravityHooks(config, command, ownsCommand, enabled);
   else mergeAgentHooks(config, command, ownsCommand, enabled);
   const changed = !isDeepStrictEqual(config, original);
-  return { path, text, enabled, content: changed ? JSON.stringify(config, null, 2) + '\n' : text };
+  return { path, text, enabled, oldScript, content: changed ? JSON.stringify(config, null, 2) + '\n' : text };
 }
 
 async function installFile(path, oldText, content, backup = false) {
@@ -149,6 +150,6 @@ const hookSource = hookPlan?.enabled ? await contextHookSource() : undefined;
 
 await installFile(agentsPath, previous, next, true);
 await installFile(skillPath, previousSkill, skill);
-if (hookSource !== undefined) await installFile(hookScript, oldScript, hookSource);
+if (hookSource !== undefined) await installFile(hookScript, hookPlan.oldScript, hookSource);
 if (hookPlan) await installFile(hookPlan.path, hookPlan.text, hookPlan.content, true);
 console.log(`已安装 Shared Memory Policy v1 和 shared-memory 技能（${client}）：${targetHome}。${hookPlan?.enabled ? 'Hook 已配置，请在宿主中审阅、信任并重启验收。' : 'MCP＋Skill 可独立使用。'}`);

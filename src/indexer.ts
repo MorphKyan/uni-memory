@@ -1,7 +1,8 @@
 import type { Pool, PoolClient } from 'pg';
 import { collectionName, type Embedder } from './embedding.js';
+import { upsertIndexJob } from './index-jobs.js';
 import type { Qdrant } from './qdrant.js';
-import type { Memory } from './store.js';
+import { visible, type Memory } from './store.js';
 
 export class Indexer {
   private stopped = false;
@@ -63,7 +64,7 @@ export class Indexer {
     // 切回已有集合时补登记缺失版本，保留现有任务的重试状态。
     const { missing } = (await client.query<{ missing: boolean }>(`WITH missing AS (
       SELECT m.id FROM memories m LEFT JOIN index_entries e ON e.memory_id=m.id AND e.generation=$1
-      WHERE m.deleted_at IS NULL AND e.version IS DISTINCT FROM m.version
+      WHERE ${visible} AND e.version IS DISTINCT FROM m.version
     ), queued AS (
       INSERT INTO index_jobs(memory_id) SELECT id FROM missing ON CONFLICT DO NOTHING
     ) SELECT EXISTS(SELECT 1 FROM missing) AS missing`, [name])).rows[0]!;
@@ -85,8 +86,7 @@ export class Indexer {
       if (target) {
         await client.query(`WITH generation AS (
           INSERT INTO index_generations(name,model,dtype,dimensions) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING name
-        ) INSERT INTO index_jobs(memory_id) SELECT id FROM memories WHERE EXISTS (SELECT 1 FROM generation)
-          ON CONFLICT(memory_id) DO UPDATE SET attempts=0,failed=false,error_code=NULL,available_at=now()`,
+        ) INSERT INTO index_jobs(memory_id) SELECT id FROM memories WHERE EXISTS (SELECT 1 FROM generation) ${upsertIndexJob}`,
         [target.name, target.embedder.model, target.embedder.dtype, target.embedder.dimensions]);
       }
       const job = (await client.query<Memory>(`SELECT m.* FROM index_jobs j JOIN memories m ON m.id=j.memory_id

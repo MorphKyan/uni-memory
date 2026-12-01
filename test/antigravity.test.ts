@@ -38,7 +38,7 @@ test('Antigravity 独立安装保留其他 Hook、使用 SessionStart 与 inject
     const run = (input: string) => spawnSync(command, { shell: true, input, encoding: 'utf8', timeout: 4000 });
     for (const payload of [
       { hookEventName: 'SessionStart', conversationId: 'conv-1', workspacePaths: ['/tmp/ws'] },
-      { conversationId: 'conv-2', workspacePaths: ['/tmp/ws'] },
+      { conversationId: 'conv-2', workspacePaths: ['/tmp/ws'], hook_event_name: 'SubagentStart' },
     ]) {
       const result = run('\uFEFF' + JSON.stringify(payload));
       assert.equal(result.status, 0, result.stderr);
@@ -49,6 +49,7 @@ test('Antigravity 独立安装保留其他 Hook、使用 SessionStart 与 inject
       assert(text.includes('memory_context'));
       assert(text.includes('memory_status'));
       assert(text.includes('shared-memory'));
+      assert(text.includes('收尾日记'));
       assert(!text.includes('name: shared-memory'));
       assert(!text.includes('Shared Memory Policy v1'));
     }
@@ -127,15 +128,17 @@ test('Antigravity 原生插件打包符合规范并支持可选 mcp_config.json'
     execFileSync(process.execPath, [script, '--output', withBearer, '--mcp-url', 'https://memory.example.com/mcp', '--hooks', 'off'], { stdio: 'pipe' });
     await assert.rejects(access(join(withBearer, 'hooks.json')));
     const mcpBearer = JSON.parse(await readFile(join(withBearer, 'mcp_config.json'), 'utf8'));
-    assert.equal(mcpBearer.mcpServers.memory.serverUrl, 'https://memory.example.com/mcp');
-    assert.equal(mcpBearer.mcpServers.memory.headers.Authorization, 'Bearer ${UNI_MEMORY_TOKEN}');
-    assert.equal(mcpBearer.mcpServers.memory.variables[0].name, 'UNI_MEMORY_TOKEN');
-    assert.equal(mcpBearer.mcpServers.memory.tools.memory_context.eager, true);
+    assert.deepEqual(Object.keys(mcpBearer.mcpServers), ['uni_memory']);
+    const bearerServer = mcpBearer.mcpServers.uni_memory;
+    assert.equal(bearerServer.serverUrl, 'https://memory.example.com/mcp');
+    assert.equal(bearerServer.headers.Authorization, 'Bearer ${UNI_MEMORY_TOKEN}');
+    assert.equal(bearerServer.variables[0].name, 'UNI_MEMORY_TOKEN');
+    assert.equal(bearerServer.tools.memory_context.eager, true);
 
     const withOauth = join(directory, 'with-oauth');
     execFileSync(process.execPath, [script, '--output', withOauth, '--mcp-url', 'https://memory.example.com/mcp', '--auth', 'oauth', '--client-id', 'ag-client'], { stdio: 'pipe' });
     const mcpOauth = JSON.parse(await readFile(join(withOauth, 'mcp_config.json'), 'utf8'));
-    assert.equal(mcpOauth.mcpServers.memory.oauth.clientId, 'ag-client');
-    assert.equal(mcpOauth.mcpServers.memory.headers, undefined);
+    assert.equal(mcpOauth.mcpServers.uni_memory.oauth.clientId, 'ag-client');
+    assert.equal(mcpOauth.mcpServers.uni_memory.headers, undefined);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MemoryStatus } from '../src/status.js';
-import { collectionName, EmbeddingWorker, type Embedder, type EmbeddingStatus } from '../src/embedding.js';
+import { collectionName, EmbeddingWorker, type Embedder } from '../src/embedding.js';
 import type { MemoryStatistics, Store } from '../src/store.js';
 import type { Qdrant } from '../src/qdrant.js';
 
 const input = { namespaces: ['global'] };
 function fixture() {
-  const embedder: Embedder & { status: EmbeddingStatus } = {
+  const embedder: Embedder = {
     model: 'synthetic-status', dtype: 'test', dimensions: 3, status: { state: 'ready', error_code: null },
     embed: async () => { throw new Error('status 不得触发推理'); },
   };
@@ -34,8 +34,6 @@ test('status 区分模型最近观测、未配置与加载状态，查询不执�
     assert(Number.isFinite(Date.parse(result.checked_at)));
   }
   assert.equal((await new MemoryStatus(store, qdrant).get(input)).embedding.state, 'disabled');
-  Reflect.deleteProperty(embedder, 'status');
-  assert.equal((await service.get(input)).embedding.state, 'unknown');
 });
 
 test('status 核对集合与版本，积压和失败任务使总体状态降级', async () => {
