@@ -9,12 +9,13 @@ services:
       DATABASE_URL: postgresql://uni_memory:${POSTGRES_PASSWORD:?请先运行初始化命令}@postgres:5432/uni_memory
       QDRANT_URL: http://qdrant:6333
       MODEL_CACHE: /models
-      OAUTH_JWKS_PATH: /secrets/jwks.json
+      OAUTH_JWKS_PATH: /run/secrets/uni_memory_jwks
     ports:
       - "127.0.0.1:${APP_PORT:-3000}:3000"
     volumes:
       - models:/models
-      - ./.secrets:/secrets:ro
+    secrets:
+      - uni_memory_jwks
     tmpfs: [/tmp]
     read_only: true
     init: true
@@ -58,3 +59,6 @@ volumes:
   postgres:
   qdrant:
   models:
+secrets:
+  uni_memory_jwks:
+    file: ./.secrets/jwks.json

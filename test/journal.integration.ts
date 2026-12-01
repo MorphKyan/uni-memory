@@ -8,9 +8,8 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { createApp } from '../src/app.js';
 import { config } from '../src/config.js';
 import { createPool } from '../src/db.js';
-import { migrate, readMigrations } from '../src/migrations.js';
+import { migrate } from '../src/migrations.js';
 import { Qdrant } from '../src/qdrant.js';
-import { Search } from '../src/search.js';
 import { Store } from '../src/store.js';
 import { createBearer } from '../src/tokens.js';
 
@@ -28,7 +27,7 @@ test('日记经 REST 与 MCP 跨天关联、幂等写入和更正，浏览页独
   isolated.searchParams.set('options', `-c search_path=${schema},public`);
   const pool = createPool(isolated.href);
   t.after(() => pool.end());
-  await migrate(pool, await readMigrations());
+  await migrate(pool);
   const server = createServer().listen(0, '127.0.0.1');
   t.after(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
   await once(server, 'listening');
@@ -38,7 +37,7 @@ test('日记经 REST 与 MCP 跨天关联、幂等写入和更正，浏览页独
   const cfg = config({ PUBLIC_URL: base });
   const qdrant = new Qdrant(cfg);
   const store = new Store(pool);
-  server.on('request', createApp({ cfg, qdrant, store, search: new Search(store, qdrant) }));
+  server.on('request', createApp({ cfg, qdrant, store }));
   const writer = (await createBearer(pool, { client_id: 'journal-writer', scopes: ['memory:read', 'memory:write'] })).token;
   const reader = (await createBearer(pool, { client_id: 'journal-reader', scopes: ['memory:read'] })).token;
   function post(path: string, input: unknown, token?: string) {

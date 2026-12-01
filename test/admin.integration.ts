@@ -12,9 +12,8 @@ import { generateAdminSecret } from '../src/admin-credentials.js';
 import { createApp } from '../src/app.js';
 import { config } from '../src/config.js';
 import { createPool } from '../src/db.js';
-import { migrate, readMigrations } from '../src/migrations.js';
+import { migrate } from '../src/migrations.js';
 import { Qdrant } from '../src/qdrant.js';
-import { Search } from '../src/search.js';
 import { Store } from '../src/store.js';
 
 test('管理台强制 HTTPS、独立双因素会话、登录限流和审计', async t => {
@@ -22,7 +21,7 @@ test('管理台强制 HTTPS、独立双因素会话、登录限流和审计', as
   assert(connection && new URL(connection).pathname === '/uni_memory_test', '仅使用专用测试数据库');
   const pool = createPool(connection);
   t.after(() => pool.end());
-  await migrate(pool, await readMigrations());
+  await migrate(pool);
   await pool.query('TRUNCATE admin_sessions,admin_login_limits,admin_login_backoff,admin_totp_state');
   const directory = await mkdtemp(join(tmpdir(), 'uni-memory-admin-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -43,7 +42,7 @@ test('管理台强制 HTTPS、独立双因素会话、登录限流和审计', as
     ADMIN_USERNAME: input.username, ADMIN_SECRET_FILE: path, QDRANT_URL: process.env.QDRANT_URL });
   const qdrant = new Qdrant(cfg);
   const store = new Store(pool);
-  server.on('request', createApp({ cfg, qdrant, store, search: new Search(store, qdrant) }));
+  server.on('request', createApp({ cfg, qdrant, store }));
   function request(route: string, body?: unknown, headers: Record<string, string> = {}) {
     return fetch(base + route, {
       method: body === undefined ? 'GET' : 'POST',

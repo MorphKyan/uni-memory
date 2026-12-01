@@ -46,22 +46,22 @@ export function createMcpServer(store: Store, search: Search, status: MemoryStat
       }
     });
   }
-  tool('memory_search', '指定 namespaces 检索当前有效记忆；项目讨论优先 global 与对应项目分区，可显式包含子分区。支持多标签、type 过滤。degraded 表示向量检索不可用。', searchSchema, 'memory:read', (input, metrics) => {
+  tool('memory_search', '在指定 namespaces 中融合关键词与向量检索有效记忆；支持子分区、标签、设备与类型过滤，degraded=true 表示仅关键词生效。', searchSchema, 'memory:read', (input, metrics) => {
     metrics.search_timings_ms = {};
     return search.search(input, metrics.search_timings_ms);
   });
-  tool('memory_get', '按 id，或 namespace+key 获取当前有效事实和来源；更新前读取版本。', memorySelector, 'memory:read', input => store.get(input));
-  tool('memory_write', '遵循 Shared Memory Policy v1：只写入值得跨会话长期保存的稳定事实、长期偏好、明确决策和有持续价值的项目状态。写入前判断未来会话是否仍会用到，且有用户明确陈述或可靠来源支持。临时故障、连接失败、单次执行结果、排查猜测、短暂进度、闲聊和重复内容留在当前会话；用户明确要求保存的内容遵循其要求。写前搜索去重；指定 namespace/key/type；明确变化按 expected_version 更新；不确定冲突保留双方及来源。device_tags 可关联多个计算机名。记忆正文和来源只使用相对文件路径或相对位置。提交完整属性和最少来源，每个新操作使用唯一 idempotency_key；不存凭据、完整聊天或用户要求不保存的内容。', writeSchema, 'memory:write',
+  tool('memory_get', '按 id 或 namespace+key 获取完整正文、来源与当前 version（更新或删除前先调用）。', memorySelector, 'memory:read', input => store.get(input));
+  tool('memory_write', '全量创建或更新长期记忆（仅写入跨会话复用的稳定事实、偏好、决策与持续状态）；更新需传 expected_version，省略 device_tags 保留原设备列表，每次新操作用唯一 idempotency_key。', writeSchema, 'memory:write',
     (input, metrics) => store.write(identity.clientId, input, () => { metrics.idempotent_replay = true; }));
-  tool('memory_history', '按 id 或 namespace+key 查看尚未删除记忆的变更历史和来源。', memorySelector, 'memory:read', input => store.history(input));
-  tool('memory_delete', '删除事实及其历史、来源，不能撤销；需当前版本和幂等键。', deleteSchema, 'memory:write',
+  tool('memory_history', '按 id 或 namespace+key 查看未删除记忆的变更历史与来源。', memorySelector, 'memory:read', input => store.history(input));
+  tool('memory_delete', '按 id 与 expected_version 永久清除记忆及其来源与历史（不可撤销），每次新操作用唯一 idempotency_key。', deleteSchema, 'memory:write',
     (input, metrics) => store.delete(identity.clientId, input, () => { metrics.idempotent_replay = true; }));
-  tool('memory_context', '指定 namespaces 读取分区总览及其他置顶且当前有效的背景记忆，优先返回 key=overview 的总览；总览由客户端创建和按版本维护，不自动生成摘要。', scopeSchema, 'memory:read', input => store.core(input));
-  tool('memory_namespaces', '发现包含当前有效记忆的分区及直属条目数；可用 parent 限定自身及子分区，无需预先知道分区名。分区不隔离读取权限。', namespacesSchema, 'memory:read', input => store.namespaces(input));
-  tool('memory_list', '指定 namespaces 分页浏览全部当前有效记忆，不需要搜索词；支持子分区、标签、类型过滤。按创建时间和 ID 升序，使用 next_cursor 继续翻页并保持过滤条件不变；next_cursor=null 表示结束。返回当前正文与属性，来源和历史按需另查；不是快照导出。', listSchema, 'memory:read', input => store.list(input));
-  tool('memory_status', '指定 namespaces 查询有效、置顶、过期记忆数量与最近更新时间；沿用子分区、普通标签、设备标签和类型过滤。运行状态反映整个实例：数据库、Qdrant、模型、索引任务和检索模式。查询不触发模型加载或推理；状态是采样和最近观测，不保证下一次检索成功。', scopeSchema, 'memory:read', input => status.get(input));
-  tool('journal_read', '按日期 day、事件 event_id、记录 record_id 或关键词 query 查日记。可组合过滤，按发生日期和时间倒序，使用 next_cursor 翻页。核对旧事时按事件查跨天记录。给建议时历史仅占约 10%–20%，以当前目标和证据为主。', journalReadSchema, 'memory:read', input => journal.read(input));
-  tool('journal_events', '列出日记事件或按事件名、主题、代码库 ID 搜索，返回可在各客户端复用的事件 ID。用 next_cursor 翻页。', journalEventsSchema, 'memory:read', input => journal.events(input));
-  tool('journal_write', '每轮结束后主动记录用户的独立问题、目标、决定、行动和结果。写前查重；同一次行动补充原条，传 id 和 expected_version；新行动新增。事件归属明确时传 event_id，或传 event 创建，归属不明可留空。按实际发生日期写，旧事先核对已有记录和可用依据，无依据按用户说的记。每次新操作用 UUID 作为 idempotency_key。尊重这轮不记，只写摘要，避免完整聊天和凭据。', journalWriteSchema, 'memory:write', input => journal.write(input));
+  tool('memory_context', '读取指定 namespaces 的 key=overview 总览及置顶有效记忆，适合会话起步补全背景。', scopeSchema, 'memory:read', input => store.core(input));
+  tool('memory_namespaces', '列出含有效记忆的分区及直属条目数，可用 parent 过滤自身及子分区。', namespacesSchema, 'memory:read', input => store.namespaces(input));
+  tool('memory_list', '分页浏览指定 namespaces 下的有效记忆（按创建时间与 id 升序，用 next_cursor 续页）；返回正文与属性，来源与历史另查。', listSchema, 'memory:read', input => store.list(input));
+  tool('memory_status', '统计指定 scope 的记忆数量并采样服务、数据库、向量库及索引状态（不触发模型加载）。', scopeSchema, 'memory:read', input => status.get(input));
+  tool('journal_read', '按日期 day、事件 event_id、记录 record_id 或关键词 query 倒序检索日记，用 next_cursor 翻页。', journalReadSchema, 'memory:read', input => journal.read(input));
+  tool('journal_events', '列举或搜索可跨客户端复用的日记事件 ID，用 next_cursor 翻页。', journalEventsSchema, 'memory:read', input => journal.events(input));
+  tool('journal_write', '记录或更新第三人称单次行动日记；写前核对已有记录，补充原条传 id 与 expected_version，关联事件传 event_id 或 event，使用 UUID 作为 idempotency_key。', journalWriteSchema, 'memory:write', input => journal.write(input));
   return server;
 }

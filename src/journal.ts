@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { hash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { transaction } from './db.js';
@@ -93,14 +93,14 @@ export class Journal {
   async write(input: unknown) {
     const data = journalWriteSchema.parse(input);
     rejectSecrets(data);
-    const hash = createHash('sha256').update(JSON.stringify(data)).digest('hex');
+    const requestHash = hash('sha256', JSON.stringify(data));
     return transaction(this.pool, async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`journal:${data.idempotency_key}`]);
       const prior = (await client.query<WriteResult & { request_hash: string }>(
         'SELECT record_id AS id,event_id,version,request_hash FROM journal_writes WHERE key=$1', [data.idempotency_key],
       )).rows[0];
       if (prior) {
-        if (prior.request_hash !== hash) throw new AppError(409, 'idempotency_key_reused');
+        if (prior.request_hash !== requestHash) throw new AppError(409, 'idempotency_key_reused');
         return { id: prior.id, event_id: prior.event_id, version: prior.version };
       }
       let eventId = data.event_id;
@@ -121,7 +121,7 @@ export class Journal {
       const saved = result.rows[0];
       if (!saved) throw new AppError(409, 'journal_record_changed');
       await client.query('INSERT INTO journal_writes(key,request_hash,record_id,event_id,version) VALUES($1,$2,$3,$4,$5)',
-        [data.idempotency_key, hash, saved.id, saved.event_id, saved.version]);
+        [data.idempotency_key, requestHash, saved.id, saved.event_id, saved.version]);
       return saved;
     });
   }

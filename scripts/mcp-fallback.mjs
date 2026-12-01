@@ -1,7 +1,7 @@
 import { Agent, request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
-import { parseArgs } from 'node:util';
+import { mcpUrl, stringOptions } from './options.mjs';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 
@@ -34,19 +34,13 @@ function lanFetch(endpoint, address, port, agent) {
 }
 
 async function run() {
-  const { values } = parseArgs({ options: {
-    'public-url': { type: 'string' },
-    'lan-address': { type: 'string' },
-    'lan-port': { type: 'string', default: '443' },
-  } });
-  const endpoint = new URL(values['public-url']);
+  const values = stringOptions('public-url', 'lan-address', 'lan-port');
+  const endpoint = mcpUrl(values['public-url']);
   const address = values['lan-address'];
-  const port = Number(values['lan-port']);
-  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
-      || endpoint.pathname !== '/mcp' || endpoint.search || endpoint.hash
-      || isIP(endpoint.hostname.replace(/^\[|\]$/g, ''))
-      || !address || !isIP(address) || !/^\d+$/.test(values['lan-port'])
-      || port < 1 || port > 65535) throw new Error('invalid MCP endpoint');
+  const portText = values['lan-port'] ?? '443';
+  const port = Number(portText);
+  if (isIP(endpoint.hostname.replace(/^\[|\]$/g, '')) || !address || !isIP(address)
+      || !/^\d+$/.test(portText) || port < 1 || port > 65535) throw new Error('invalid MCP endpoint');
   const token = process.env.UNI_MEMORY_TOKEN?.trim();
   if (!token || !/^[A-Za-z0-9._~+/=-]+$/.test(token)) throw new Error('invalid MCP token');
 

@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads';
-import { createHash } from 'node:crypto';
+import { hash } from 'node:crypto';
 
 const models = {
   e5: { repo: 'Xenova/multilingual-e5-small', dimensions: 384, dtype: 'q8' },
@@ -16,7 +16,8 @@ export interface Embedder {
   embed(text: string, query?: boolean): Promise<number[]>;
 }
 export function collectionName(embedder: Pick<Embedder, 'model' | 'dtype' | 'dimensions'>) {
-  return `uni_mem_${createHash('sha256').update(`${embedder.model}:${embedder.dtype}:${embedder.dimensions}`).digest('hex').slice(0, 20)}`;
+  const spec = `${embedder.model}:${embedder.dtype}:${embedder.dimensions}`;
+  return `uni_mem_${hash('sha256', spec).slice(0, 20)}`;
 }
 export class EmbeddingWorker implements Embedder {
   private readonly worker: Worker;

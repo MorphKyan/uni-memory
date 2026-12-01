@@ -2,7 +2,8 @@
 import { cp, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import manifest from '../plugins/uni-memory/plugin.template.json' with { type: 'json' };
-import { createOutput, mcpUrl, pluginOptions, root, version, writeJson } from './plugin-build.mjs';
+import { createOutput, pluginOptions, root, version, writeJson } from './plugin-build.mjs';
+import { mcpUrl } from './options.mjs';
 
 const options = pluginOptions('mcp-url', 'client-id');
 const url = mcpUrl(options['mcp-url']);

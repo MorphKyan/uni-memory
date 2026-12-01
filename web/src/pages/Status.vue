@@ -59,8 +59,8 @@ onMounted(async () => {
     <form class="panel filter-bar mb-6" @submit.prevent="refresh">
       <label class="form-label grow">记忆统计分区
         <input class="field" v-model="namespace" list="status-partitions" required />
-        <datalist id="status-partitions"><option v-for="item in namespaces" :key="item.namespace" :value="item.namespace" /></datalist>
       </label>
+      <datalist id="status-partitions"><option v-for="item in namespaces" :key="item.namespace" :value="item.namespace" /></datalist>
       <label class="check-label"><input v-model="descendants" type="checkbox">包含子分区</label>
       <Button variant="outline" type="submit" :disabled="loading">查询</Button>
     </form>

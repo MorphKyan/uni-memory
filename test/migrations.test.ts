@@ -13,6 +13,15 @@ test('缺少连接配置时拒绝隐式连接本机数据库', () => {
   assert.throws(() => createPool('  '), /DATABASE_URL/);
 });
 
+test('数据库空闲连接断开时服务继续运行，日志省略连接详情', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  const pool = createPool('postgresql://localhost/uni_memory_test');
+  try {
+    pool.emit('error', new Error('synthetic connection detail'));
+    assert.deepEqual(log.mock.calls[0]?.arguments, ['数据库空闲连接已断开']);
+  } finally { await pool.end(); }
+});
+
 test('迁移失败会回滚，回滚失败会丢弃连接', async () => {
   for (const rollbackFails of [false, true]) {
     const calls: string[] = [];

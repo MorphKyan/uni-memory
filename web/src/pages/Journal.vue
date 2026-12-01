@@ -199,9 +199,9 @@ watch(() => route.fullPath, () => { if (token.value) void load(); });
 
         <div v-if="error" class="empty" role="alert">
           <p class="error">{{ error }}</p>
-          <button class="button" type="button" @click="load()">重试</button>
+          <button class="button" type="button" @click="load(cursor !== null)">重试</button>
         </div>
-        <p v-else-if="loading && !events.length && !records.length" class="empty" role="status">正在读取日记…</p>
+        <p v-if="loading && !events.length && !records.length" class="empty" role="status">正在读取日记…</p>
         <template v-else-if="eventList">
           <ul v-if="events.length" class="event-list">
             <li v-for="event in events" :key="event.id">
@@ -214,7 +214,7 @@ watch(() => route.fullPath, () => { if (token.value) void load(); });
               </RouterLink>
             </li>
           </ul>
-          <p v-else class="empty">{{ eventQuery ? '没有匹配的事件。' : '还没有事件。' }}</p>
+          <p v-else-if="!error" class="empty">{{ eventQuery ? '没有匹配的事件。' : '还没有事件。' }}</p>
         </template>
         <template v-else>
           <ol v-if="records.length" class="timeline">
@@ -234,7 +234,7 @@ watch(() => route.fullPath, () => { if (token.value) void load(); });
               </article>
             </li>
           </ol>
-          <p v-else class="empty">{{ recordId ? '找不到这条日记记录。' : eventId ? '找不到这个事件的记录。' : '这一天还没有日记。' }}</p>
+          <p v-else-if="!error" class="empty">{{ recordId ? '找不到这条日记记录。' : eventId ? '找不到这个事件的记录。' : '这一天还没有日记。' }}</p>
         </template>
         <div v-if="cursor && !error" class="paginate">
           <button class="button" type="button" :disabled="loading" @click="load(true)">{{ loading ? '正在加载…' : '加载更多' }}</button>

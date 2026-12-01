@@ -1,8 +1,9 @@
 // 生成 Antigravity 原生插件目录；默认不在包内写入静态凭据。
-import { cp } from 'node:fs/promises';
+import { cp, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import manifest from '../antigravity/plugin.template.json' with { type: 'json' };
-import { createOutput, mcpUrl, pluginOptions, root, version, writeJson } from './plugin-build.mjs';
+import { contextHookSource, createOutput, pluginOptions, root, version, writeJson } from './plugin-build.mjs';
+import { mcpUrl } from './options.mjs';
 
 const options = pluginOptions('hooks', 'mcp-url', 'auth', 'client-id');
 const url = options['mcp-url'] && mcpUrl(options['mcp-url'], true);
@@ -22,7 +23,8 @@ await cp(join(root, 'skills/shared-memory/SKILL.md'), join(output, 'skills/share
 
 if (hookMode === 'on') {
   await cp(join(root, 'antigravity/hooks.json'), join(output, 'hooks.json'));
-  await cp(join(root, 'hooks/uni-memory-context.cjs'), join(output, 'scripts/uni-memory-context.cjs'));
+  await mkdir(join(output, 'scripts'));
+  await writeFile(join(output, 'scripts/uni-memory-context.cjs'), await contextHookSource());
 }
 
 if (url) {

@@ -1,13 +1,16 @@
 # 启动 Hook 与安装选择
 
-启动 Hook 注入本地共享记忆规则。Agent 按当前任务确定分区并按需使用 MCP。
+启动 Hook 注入极简本地唤醒提示，引导 Agent 按当前任务确认分区并按需使用 MCP。
 
-## 三端差异概览
+安装器和原生插件会把 `package.json` 的版本写入 Hook。新会话首次回复前，Agent 通过已配置的 MCP 调用一次 `memory_status`，按语义版本比较本地安装与当前服务端。仅当服务端版本更高时，在答复末尾提示更新。查询失败或版本无法比较时跳过。清空、压缩上下文和子 Agent 启动时跳过检查。Hook 本身在本地运行。
+
+## 客户端差异
 
 | 客户端 | 独立安装配置目标 | 支持的启动事件 | Hook 文件格式 | 原生插件打包命令 |
 | --- | --- | --- | --- | --- |
 | Codex | `hooks.json`（`hooks` 包装） | `SessionStart`、`SubagentStart` | `hooks/hooks.json` + `hooks/uni-memory-context.cjs` | `npm run plugin:build:agent` |
 | CodeBuddy | `settings.json`（`hooks` 包装） | `SessionStart`、`SubagentStart` | `hooks/hooks.json` + `hooks/uni-memory-context.cjs` | `npm run plugin:build:agent` |
+| Claude Code | 通过 `.claude-plugin` 安装 | `SessionStart`、`SubagentStart` | `hooks/hooks.json` + `hooks/uni-memory-context.cjs` | `npm run plugin:build:agent` |
 | Antigravity | `hooks.json`（顶层命名对象） | `SessionStart` | `antigravity/hooks.json` + `hooks/uni-memory-context.cjs` | `npm run plugin:build:antigravity` |
 
 ## 1. Codex

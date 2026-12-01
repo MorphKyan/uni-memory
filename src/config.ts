@@ -4,6 +4,10 @@ import { z } from 'zod';
 
 export const appVersion: string = createRequire(import.meta.url)('../../package.json').version;
 
+function commaSeparated(value: string | undefined) {
+  return value?.split(',').map(item => item.trim()).filter(Boolean) ?? [];
+}
+
 export function config(env: NodeJS.ProcessEnv = process.env) {
   const publicUrl = new URL(env.PUBLIC_URL ?? 'http://127.0.0.1:3000');
   const oauthEnabled = env.OAUTH_ENABLED === 'true';
@@ -23,9 +27,9 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     publicUrl: publicUrl.origin,
     resource: `${publicUrl.origin}/mcp`,
     allowedHosts: [publicUrl.hostname, 'localhost', '127.0.0.1', '[::1]',
-      ...z.array(z.string().min(1).max(253).regex(/^[A-Za-z0-9.-]+$/)).parse(env.ALLOWED_HOSTS?.split(',').filter(Boolean) ?? [])],
-    allowedOrigins: [publicUrl.origin, ...(env.ALLOWED_ORIGINS?.split(',').filter(Boolean) ?? [])],
-    trustProxy: env.TRUST_PROXY?.split(',').filter(Boolean) ?? [],
+      ...z.array(z.string().max(253).regex(/^[A-Za-z0-9.-]+$/)).parse(commaSeparated(env.ALLOWED_HOSTS))],
+    allowedOrigins: [publicUrl.origin, ...commaSeparated(env.ALLOWED_ORIGINS)],
+    trustProxy: commaSeparated(env.TRUST_PROXY),
     adminEnabled: env.ADMIN_ENABLED === 'true',
     adminUsername: env.ADMIN_USERNAME ?? '',
     adminSecretPath: env.ADMIN_SECRET_FILE ?? '',

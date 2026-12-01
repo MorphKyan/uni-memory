@@ -30,6 +30,11 @@ test('权限与公网 URL 校验', () => {
   assert(https.allowedHosts.includes('memory.example.com'));
   assert(https.allowedHosts.includes(lanHost));
   assert(!config({ PUBLIC_URL: 'https://memory.example.com' }).allowedHosts.includes(lanHost));
+  const lists = config({ ALLOWED_HOSTS: ' one.test, two.test, ', ALLOWED_ORIGINS: ' https://one.test, ',
+    TRUST_PROXY: 'loopback, 192.0.2.0/24' });
+  assert.deepEqual(lists.allowedHosts.slice(-2), ['one.test', 'two.test']);
+  assert.deepEqual(lists.allowedOrigins.slice(1), ['https://one.test']);
+  assert.deepEqual(lists.trustProxy, ['loopback', '192.0.2.0/24']);
   for (const host of ['*', '*.example.com', 'example.com:3100', 'https://example.com', 'example.com/path']) {
     assert.throws(() => config({ ALLOWED_HOSTS: host }));
   }
@@ -61,7 +66,7 @@ test('OAuth 表单校验部署令牌、同源 Origin 和 CSRF', async () => {
       else res.status(404).end();
     },
   } as unknown as Provider;
-  const app = createApp({ cfg, provider, store: { pool: {} }, search: {}, qdrant: {} } as unknown as Parameters<typeof createApp>[0]);
+  const app = createApp({ cfg, provider, store: { pool: {} }, qdrant: {} } as unknown as Parameters<typeof createApp>[0]);
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   try {
     const address = server.address(); assert(address && typeof address !== 'string');
@@ -144,7 +149,7 @@ test('管理台默认关闭，独立 Bearer 可访问且权限不足触发质询
       callback: () => (_req: express.Request, res: express.Response) => res.status(404).end(),
       AccessToken: { find: async () => undefined },
     },
-    search: {}, qdrant: {},
+    qdrant: {},
   } as unknown as Parameters<typeof createApp>[0]);
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   try {
@@ -188,7 +193,7 @@ test('代理 Host 不影响应用；非可信来源不能伪造 OAuth HTTPS', as
     const provider = { callback: () => (req: express.Request, res: express.Response) => {
       res.json({ protocol: req.headers['x-forwarded-proto'], forwardedHost: req.headers['x-forwarded-host'] ?? null });
     } } as unknown as Provider;
-    const app = createApp({ cfg, provider, store: { pool: {} }, search: {}, qdrant: {} } as unknown as Parameters<typeof createApp>[0]);
+    const app = createApp({ cfg, provider, store: { pool: {} }, qdrant: {} } as unknown as Parameters<typeof createApp>[0]);
     const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
     try {
       const address = server.address(); assert(address && typeof address !== 'string');

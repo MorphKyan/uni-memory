@@ -7,15 +7,22 @@ import { organize } from './organize.js';
 import { AppError } from './validation.js';
 import { listOAuthGrants, revokeOAuthGrant } from './oauth-grants.js';
 import { Journal } from './journal.js';
+import { migrate } from './migrations.js';
 
 class UsageError extends Error {}
 
 const [command, ...args] = process.argv.slice(2);
-const pool = createPool(process.env.DATABASE_URL);
+let pool: ReturnType<typeof createPool> | undefined;
 const enqueueAll = `INSERT INTO index_jobs(memory_id) SELECT id FROM memories ON CONFLICT(memory_id)
   DO UPDATE SET attempts=0,failed=false,error_code=NULL,available_at=now()`;
 try {
+  pool = createPool(process.env.DATABASE_URL);
   switch (command) {
+    case 'migrate': {
+      const applied = await migrate(pool);
+      console.log(`迁移完成，本次执行 ${applied.length} 个文件`);
+      break;
+    }
     case 'token-create': {
       const [client_id, scopes, days] = args;
       if (!client_id || !scopes) throw new UsageError('用法 token-create CLIENT SCOPES [DAYS]');
@@ -81,10 +88,10 @@ try {
       if (args.shift() !== '--allow-external') throw new UsageError('整理需显式提供 --allow-external 及记忆 ID');
       console.log(JSON.stringify(await organize(pool, config(), args), null, 2)); break;
     default:
-      console.error('支持 token-create/token-list/token-edit/token-rotate/token-revoke/oauth-list/oauth-revoke/audit-list/journal-read/journal-events/reindex/reset-index/retry/tasks/organize');
+      console.error('支持 migrate/token-create/token-list/token-edit/token-rotate/token-revoke/oauth-list/oauth-revoke/audit-list/journal-read/journal-events/reindex/reset-index/retry/tasks/organize');
       process.exitCode = 1;
   }
 } catch (error) {
-  console.error(error instanceof AppError || error instanceof UsageError ? error.message : '管理命令失败，请检查命令参数和依赖配置');
+  console.error(error instanceof AppError || error instanceof UsageError ? error.message : '管理命令失败，请检查命令参数、数据库连接和配置');
   process.exitCode = 1;
-} finally { await pool.end(); }
+} finally { await pool?.end(); }

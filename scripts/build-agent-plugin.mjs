@@ -1,7 +1,7 @@
 // 与 ChatGPT OAuth 插件分开打包；MCP 地址和认证沿用客户端私密配置。
-import { mkdir, cp } from 'node:fs/promises';
+import { mkdir, cp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createOutput, pluginOptions, root, version, writeJson } from './plugin-build.mjs';
+import { contextHookSource, createOutput, pluginOptions, root, version, writeJson } from './plugin-build.mjs';
 
 const output = await createOutput(pluginOptions().output);
 for (const folder of ['.codex-plugin', '.claude-plugin']) {
@@ -12,6 +12,8 @@ for (const folder of ['.codex-plugin', '.claude-plugin']) {
     skills: './skills/', hooks: './hooks/hooks.json',
   });
 }
-await cp(join(root, 'hooks'), join(output, 'hooks'), { recursive: true });
+await mkdir(join(output, 'hooks'));
+await cp(join(root, 'hooks/hooks.json'), join(output, 'hooks/hooks.json'));
+await writeFile(join(output, 'hooks/uni-memory-context.cjs'), await contextHookSource());
 await cp(join(root, 'skills/shared-memory'), join(output, 'skills/shared-memory'), { recursive: true });
 console.log(`已生成 Agent 插件：${output}。需在宿主中安装并按其要求信任 Hook；MCP 认证仍使用客户端私密配置。`);

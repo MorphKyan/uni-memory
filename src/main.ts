@@ -1,10 +1,9 @@
 import { createApp } from './app.js';
 import { config } from './config.js';
 import { createPool } from './db.js';
-import { migrate, readMigrations } from './migrations.js';
+import { migrate } from './migrations.js';
 import { Store } from './store.js';
 import { Qdrant } from './qdrant.js';
-import { Search } from './search.js';
 import { Indexer } from './indexer.js';
 import { EmbeddingWorker } from './embedding.js';
 import { createOAuth } from './oauth.js';
@@ -14,12 +13,12 @@ let embedder: EmbeddingWorker | undefined;
 try {
   const cfg = config();
   pool = createPool(process.env.DATABASE_URL);
-  await migrate(pool, await readMigrations());
+  await migrate(pool);
   const store = new Store(pool);
   const qdrant = new Qdrant(cfg);
   embedder = cfg.model ? new EmbeddingWorker(cfg.model, cfg.modelDtype, cfg.modelCache) : undefined;
   const provider = cfg.oauthEnabled ? await createOAuth(pool, cfg) : undefined;
-  const app = createApp({ cfg, store, qdrant, search: new Search(store, qdrant, embedder), provider, embedder });
+  const app = createApp({ cfg, store, qdrant, provider, embedder });
   const indexer = new Indexer(pool, qdrant, embedder);
   const server = app.listen(cfg.port, cfg.host);
   server.once('listening', () => {

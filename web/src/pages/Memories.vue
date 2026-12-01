@@ -53,11 +53,21 @@ async function loadPartitions() {
   partitions.value = (await api<{ namespaces: Namespace[] }>('/namespaces')).namespaces;
 }
 
+function clearDetail() {
+  ++detailRequest;
+  selected.value = null;
+  history.value = null;
+  historyBusy.value = false;
+  detailBusy.value = false;
+  detailError.value = '';
+}
+
 async function browse(append = false) {
   const request = ++listRequest;
   listError.value = '';
   listBusy.value = true;
   if (!append) {
+    clearDetail();
     const filters = scope.value;
     const query = filters.query.trim();
     applied = { path: query ? '/memories/search' : '/memories/list', body: {
@@ -91,12 +101,9 @@ onMounted(async () => {
 });
 
 async function show(id: string) {
-  const request = ++detailRequest;
-  selected.value = null;
-  history.value = null;
-  historyBusy.value = false;
+  clearDetail();
+  const request = detailRequest;
   detailBusy.value = true;
-  detailError.value = '';
   try {
     const detail = await api<Memory & { sources: Source[] }>(`/memories?id=${encodeURIComponent(id)}`);
     if (request === detailRequest) selected.value = detail;
@@ -186,10 +193,6 @@ async function remove() {
   try {
     await api('/memories/delete', { ...body, idempotency_key: keyFor(body) });
     deleteOpen.value = false;
-    ++detailRequest;
-    selected.value = null;
-    detailBusy.value = false;
-    detailError.value = '';
     notice.value = '记忆已删除。';
     await Promise.allSettled([loadPartitions(), browse()]);
   } catch (error) { handleConflict(error); }
@@ -210,8 +213,8 @@ async function remove() {
         </label>
         <label class="form-label grow">分区
           <input class="field" v-model="scope.namespace" list="memory-namespaces" maxlength="160" required />
-          <datalist id="memory-namespaces"><option v-for="item in partitions" :key="item.namespace" :value="item.namespace">{{ item.count }} 条</option></datalist>
         </label>
+        <datalist id="memory-namespaces"><option v-for="item in partitions" :key="item.namespace" :value="item.namespace">{{ item.count }} 条</option></datalist>
         <label class="form-label">类型
           <select v-model="scope.type" class="field"><option value="">全部类型</option><option v-for="(label, type) in memoryTypes" :key="type" :value="type">{{ label }}</option></select>
         </label>

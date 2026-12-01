@@ -31,6 +31,10 @@ const connection = process.env.DATABASE_URL;
 if (!connection || new URL(connection).pathname !== '/uni_memory_test') throw new Error('集成测试仅允许专用 uni_memory_test 数据库');
 const pool = createPool(connection);
 const store = new Store(pool);
+function writtenMemory(result: Awaited<ReturnType<Store['write']>>) {
+  assert(result.status !== 'deleted' && result.status !== 'conflict', result.status);
+  return result.memory;
+}
 let qdrant: Qdrant; let cfg: Config; let server: Server; let base: string;
 let writer: string; let reader: string; let admin: string;
 const fact = (key: string = randomUUID(), content = '合成事实：测试用户偏好中文。') => ({ namespace: 'global', type: 'fact' as const, key, content, source: { reference: 'synthetic:test' }, idempotency_key: randomUUID() });
@@ -38,7 +42,7 @@ async function request(path: string, token = reader, body?: unknown, headers: Re
   return fetch(`${base}${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
 }
 before(async () => {
-  await migrate(pool, await readMigrations());
+  await migrate(pool);
   await pool.query('TRUNCATE memories,memory_sources,memory_events,idempotency,index_jobs,index_entries,index_generations,client_tokens,oauth_state,request_audit RESTART IDENTITY');
   server = createServer(); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert(address && typeof address !== 'string');
@@ -49,7 +53,7 @@ before(async () => {
   writer = (await createBearer(pool, { client_id: 'codex-test', scopes: ['memory:read', 'memory:write'] })).token;
   reader = (await createBearer(pool, { client_id: 'codebuddy-test', scopes: ['memory:read'] })).token;
   admin = (await createBearer(pool, { client_id: 'admin-test', scopes: ['memory:admin'] })).token;
-  server.on('request', createApp({ cfg, store, qdrant, search: new Search(store, qdrant) }));
+  server.on('request', createApp({ cfg, store, qdrant }));
 });
 after(async () => {
   if (server) await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
@@ -158,7 +162,7 @@ test('CLI 管理现有 Bearer 的数据操作，并统计 REST 和 MCP 审计', 
 
 test('审计关联可信来源、实际记忆变更、幂等重试和分页返回量', async () => {
   const { token } = await createBearer(pool, { client_id: 'audit-mutations', scopes: ['memory:read', 'memory:write'] });
-  const server = createApp({ cfg: { ...cfg, trustProxy: ['loopback', '192.0.2.0/24'] }, store, qdrant, search: new Search(store, qdrant) })
+  const server = createApp({ cfg: { ...cfg, trustProxy: ['loopback', '192.0.2.0/24'] }, store, qdrant })
     .listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address(); assert(address && typeof address !== 'string');
@@ -268,7 +272,7 @@ test('分区总览隔离、优先返回并沿用版本冲突与删除规则', as
   for (const namespace of namespaces) {
     const input = { ...fact('overview', `合成分区总览：${namespace}`), namespace, type: 'status', pinned: false };
     const created = await store.write('overview-test', input);
-    const memory = created.memory as { id: string; version: number; pinned: boolean };
+    const memory = writtenMemory(created);
     ids.push(memory.id);
     assert.equal(memory.pinned, true);
     const updated = await store.write('overview-test', { ...input, content: '合成总览：已更新', expected_version: memory.version, idempotency_key: randomUUID() });
@@ -278,7 +282,7 @@ test('分区总览隔离、优先返回并沿用版本冲突与删除规则', as
   // 超过 core 上限的较新置顶事实也应为总览保留位置。
   for (let i = 0; i < 51; i++) {
     const created = await store.write('overview-test', { ...fact(`detail.${i}`), namespace: namespaces[0], pinned: true });
-    ids.push((created.memory as { id: string }).id);
+    ids.push(writtenMemory(created).id);
   }
   const exact = await store.core({ namespaces: [namespaces[0]] });
   assert.equal(exact.length, 50);
@@ -338,7 +342,7 @@ test('跨客户端读取、来源身份、幂等、来源合并和显式纠正',
 });
 test('并发纠正仅一个版本成功，重复创建不产生两个当前事实', async () => {
   const input = fact();
-  const initial = await store.write('test', input); const memory = initial.memory as any;
+  const memory = writtenMemory(await store.write('test', input));
   const results = await Promise.all(['新值 A', '新值 B'].map(content => store.write('test', { ...fact(input.key, content), expected_version: 1 })));
   assert.deepEqual(results.map(row => row.status).sort(), ['conflict', 'updated']);
   assert.equal((await store.get({ id: memory.id })).version, 2);
@@ -367,7 +371,8 @@ test('过期事实不可查询；置顶、关键词检索与无模型降级', as
   await store.write('test', { ...fact('test.expired', '永不过期暗号 Pineapple'), pinned: true, expires_at: '2020-01-01T00:00:00Z' });
   await assert.rejects(store.get({ namespace: 'global', key: 'test.expired' }));
   const current = await store.write('test', { ...fact('test.pinned', '当前有效暗号 Blueberry'), pinned: true });
-  assert((await store.core(globalScope)).some(row => row.id === (current.memory as any).id));
+  const memory = writtenMemory(current);
+  assert((await store.core(globalScope)).some(row => row.id === memory.id));
   assert(!(await store.core(globalScope)).some(row => row.key === 'test.expired'));
   const found = await new Search(store, qdrant).search({ namespaces: ['global'], query: 'Blueberry' });
   assert.equal(found.degraded, true); assert.equal(found.memories[0]?.key, 'test.pinned');
@@ -408,15 +413,15 @@ test('待核实冲突保留双方内容、来源与历史，并按版本解决',
   const initial = await store.write('a', input);
   const updated = await store.write('b', { ...input, content: '待核实：用户先前陈述运行 Linux；本次引用资料称运行 BSD。',
     expected_version: 1, idempotency_key: randomUUID(), source: { reference: 'synthetic:conflicting-reference' } });
-  const pending = updated.memory as any;
-  assert.equal(pending.id, (initial.memory as any).id);
+  const pending = writtenMemory(updated);
+  assert.equal(pending.id, writtenMemory(initial).id);
   assert.equal(pending.sources.length, 2);
   assert.equal(pending.version, 2);
   assert.equal((await store.history({ id: pending.id })).length, 2);
   const stale = await store.write('a', { ...input, expected_version: 1, idempotency_key: randomUUID() });
   assert.equal(stale.status, 'conflict');
   const resolved = await store.write('a', { ...input, expected_version: 2, idempotency_key: randomUUID() });
-  assert.equal((resolved.memory as any).version, 3);
+  assert.equal(writtenMemory(resolved).version, 3);
 
 });
 
@@ -464,18 +469,20 @@ test('原表升级保留正文、来源、版本和历史，旧索引重新登�
     await isolated.query(`INSERT INTO idempotency(client_id,key,request_hash,memory_id,result)
       VALUES('legacy','old-request','old-hash',$1,$2)`, [id, { status: 'created', memory: { id, version: 3, content: '合成旧事实', verification: 'confirmed' } }]);
     await migrate(isolated, files);
-    const upgraded = await new Store(isolated).get({ id });
+    const isolatedStore = new Store(isolated);
+    const upgraded = await isolatedStore.get({ id });
+    const [event] = await isolatedStore.history({ id });
     assert.deepEqual(upgraded.device_tags, []);
-    assert.deepEqual((await new Store(isolated).history({ id }))[0].snapshot.device_tags, []);
+    assert.deepEqual(event.snapshot.device_tags, []);
     assert.equal('verification' in upgraded, false);
-    assert.equal('verification' in (await new Store(isolated).history({ id }))[0].snapshot, false);
+    assert.equal('verification' in event.snapshot, false);
     const cached = (await isolated.query("SELECT result FROM idempotency WHERE key='old-request'")).rows[0].result;
     assert.equal('verification' in cached.memory, false);
     assert.equal(cached.memory.content, '合成旧事实');
     assert.deepEqual(cached.memory.device_tags, []);
     assert.equal(upgraded.namespace, 'global');
     assert.equal(upgraded.version, 3); assert.equal(upgraded.content, '合成旧事实'); assert.equal(upgraded.sources.length, 1);
-    assert.equal((await new Store(isolated).history({ id }))[0].snapshot.version, 3);
+    assert.equal(event.snapshot.version, 3);
     assert.equal((await isolated.query('SELECT 1 FROM index_generations WHERE active')).rowCount, 0);
     assert.equal((await isolated.query('SELECT 1 FROM index_entries')).rowCount, 0);
     assert.equal((await isolated.query('SELECT memory_id FROM index_jobs')).rows[0].memory_id, id);
@@ -509,7 +516,7 @@ test('发现有效分区与直属数量，分页完整浏览、精度和过滤�
   const ids: string[] = [];
   async function add(namespace: string, key: string, extra = {}) {
     const result = await store.write('browse-test', { ...fact(key), namespace, ...extra });
-    const memory = result.memory as { id: string };
+    const memory = writtenMemory(result);
     ids.push(memory.id); return memory.id;
   }
   try {
@@ -587,7 +594,7 @@ test('status 统计分区与有效期、版本索引和任务状态，REST 沿�
   const generation = collectionName(embedder);
   async function add(namespace: string, key: string, extra = {}) {
     const result = await store.write('status-test', { ...fact(key), namespace, ...extra });
-    const memory = result.memory as { id: string };
+    const memory = writtenMemory(result);
     ids.push(memory.id); return memory.id;
   }
   try {
@@ -726,7 +733,7 @@ test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模
   const embedder = syntheticEmbedder();
   const indexer = new Indexer(pool, qdrant, embedder);
   const input = fact('test.vector', 'vector 事实');
-  const result = await store.write('test', input); const memory = result.memory as any;
+  const memory = writtenMemory(await store.write('test', input));
   runCli('reindex');
   for (let i = 0; i < 60 && (await pool.query('SELECT 1 FROM index_jobs')).rowCount; i++) await indexer.tick();
   const generation = collectionName(embedder);
@@ -828,7 +835,7 @@ test('新集合登记任务失败时整体回滚，下一轮仍会登记全部�
 
 test('推理过程中发生删除不会把旧向量写回索引', async () => {
   const input = fact('test.delete-during-index', '索引过程中的合成事实');
-  const result = await store.write('test', input); const memory = result.memory as any;
+  const memory = writtenMemory(await store.write('test', input));
   let first = true;
   const embedder = syntheticEmbedder('synthetic-test-only-next');
   embedder.embed = async () => {
@@ -843,7 +850,7 @@ test('推理过程中发生删除不会把旧向量写回索引', async () => {
 });
 test('删除即时清除数据库正文、历史、来源和幂等缓存，并传播所有集合', async () => {
   const input = fact('test.deleted', '删除后不得保留的合成正文');
-  const result = await store.write('test', input); const memory = result.memory as any;
+  const memory = writtenMemory(await store.write('test', input));
   const embedder = syntheticEmbedder('synthetic-test-only-next');
   const indexer = new Indexer(pool, qdrant, embedder);
   for (let i = 0; i < 20 && (await pool.query('SELECT 1 FROM index_jobs')).rowCount; i++) await indexer.tick();
@@ -868,7 +875,7 @@ test('向量在候选截断前过滤分区、子层级和全部标签，回查�
   const previous = (await pool.query('SELECT name FROM index_generations WHERE active')).rows[0]?.name;
   const result = await store.write('test', { ...fact('partition.vector', '合成向量目标'), namespace: 'projects/vector-filter/home/linux',
     tags: ['linux', 'unraid'], device_tags: ['Desk-A', 'Laptop-B'], type: 'decision' });
-  const target = await store.get({ id: (result.memory as any).id });
+  const target = await store.get({ id: writtenMemory(result).id });
   try {
     await qdrant.ensure(name, 3);
     await qdrant.upsert(name, target, [0.9, 0.1, 0]);
@@ -940,8 +947,8 @@ test('reset-index 只删除数据库登记的集合，保留事实并重新登�
 
 test('整理 API 只发送所选当前事实，返回建议不写库，并处理错误/超时/非法响应', async () => {
   const input = fact('test.organize', '选中的合成事实');
-  const memory = (await store.write('test', input)).memory as { id: string };
-  const second = (await store.write('test', fact('test.organize.second'))).memory as { id: string };
+  const memory = writtenMemory(await store.write('test', input));
+  const second = writtenMemory(await store.write('test', fact('test.organize.second')));
   const ids = [second.id.toUpperCase(), memory.id, second.id];
   let mode = 'valid'; let calls = 0;
   const mock = createServer(async (req, res) => {
@@ -990,7 +997,7 @@ test('OAuth 部署令牌、独立客户端、授权码与 PKCE、拒绝、刷新
       { client_id: 'synthetic-second', application_type: 'native', redirect_uris: ['http://127.0.0.1/callback'] },
     ]) };
   const provider = await createOAuth(pool, settings);
-  oauthServer.on('request', createApp({ cfg: settings, store, qdrant, provider, search: new Search(store, qdrant) }));
+  oauthServer.on('request', createApp({ cfg: settings, store, qdrant, provider }));
   const jar = new Map<string, string>();
   async function http(path: string, body?: URLSearchParams) {
     const response = await fetch(new URL(path, origin), { redirect: 'manual', method: body ? 'POST' : 'GET',

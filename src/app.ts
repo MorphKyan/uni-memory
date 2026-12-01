@@ -1,25 +1,25 @@
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
 import { fileURLToPath } from 'node:url';
-import { hostHeaderValidation } from '@modelcontextprotocol/express';
 import { toNodeHandler } from '@modelcontextprotocol/node';
-import { createMcpHandler } from '@modelcontextprotocol/server';
+import { createMcpHandler, validateHostHeader } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type Provider from 'oidc-provider';
 import type { Config } from './config.js';
-import { authentication, bearerChallenge, InsufficientScope, requireScope, type Identity } from './auth.js';
+import { authentication, bearerChallenge, InsufficientScope } from './auth.js';
 import { mountOAuth } from './oauth.js';
 import { createMcpServer } from './mcp.js';
 import { AppError } from './validation.js';
 import type { Store } from './store.js';
-import type { Search } from './search.js';
+import { Search } from './search.js';
 import type { Qdrant } from './qdrant.js';
 import type { Embedder } from './embedding.js';
 import { MemoryStatus } from './status.js';
-import { auditRequests, summarizeMemoryResult, type MemoryAudit } from './audit.js';
+import { auditRequests } from './audit.js';
+import { createMemoryRouter } from './memory-router.js';
 import { adminRouter } from './admin.js';
 import { Journal } from './journal.js';
 
-interface Services { store: Store; search: Search; qdrant: Qdrant; cfg: Config; provider?: Provider; embedder?: Embedder }
+interface Services { store: Store; qdrant: Qdrant; cfg: Config; provider?: Provider; embedder?: Embedder }
 export function rateLimit(limit: number): RequestHandler {
   const clients = new Map<string, { count: number; until: number }>();
   return (req, res, next) => {
@@ -45,18 +45,22 @@ export function rateLimit(limit: number): RequestHandler {
     next();
   };
 }
-export function createApp(services: Services) {
+export function createApp({ cfg, store, qdrant, provider, embedder }: Services) {
   const app = express();
-  const { cfg, store, search, qdrant, provider } = services;
   const metadataPath = '/.well-known/oauth-protected-resource/mcp';
   const metadataUrl = provider && new URL(metadataPath, cfg.publicUrl).href;
-  const status = new MemoryStatus(store, qdrant, services.embedder);
+  const search = new Search(store, qdrant, embedder);
+  const status = new MemoryStatus(store, qdrant, embedder);
   const journal = new Journal(store.pool);
   app.disable('x-powered-by');
   if (cfg.trustProxy.length) app.set('trust proxy', cfg.trustProxy);
   app.use(auditRequests(store.pool));
-  app.use(hostHeaderValidation(cfg.allowedHosts));
   app.use((req, res, next) => {
+    const host = validateHostHeader(req.headers.host, cfg.allowedHosts);
+    if (!host.ok) {
+      res.status(403).json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: host.message } });
+      return;
+    }
     // 本服务不使用转发 Host；Koa OAuth 也只能看到 Express 已核实来源的协议。
     const protocol = req.protocol;
     delete req.headers['x-forwarded-host'];
@@ -84,60 +88,7 @@ export function createApp(services: Services) {
     mountOAuth(app, provider, cfg);
   }
   app.use(['/v1', '/mcp'], authentication(store.pool, cfg.resource, provider, metadataUrl), express.json({ limit: '32kb' }));
-  function scope(name: string): RequestHandler {
-    return (_req, res, next) => { requireScope(res.locals.identity as Identity, name); next(); };
-  }
-  function queryScope(req: express.Request) {
-    const input: Record<string, unknown> = { ...req.query };
-    for (const key of ['namespaces', 'tags', 'device_tags']) {
-      if (typeof input[key] === 'string') input[key] = [input[key]];
-    }
-    if (input.include_descendants === 'true' || input.include_descendants === 'false') {
-      input.include_descendants = input.include_descendants === 'true';
-    }
-    return input;
-  }
-  function memoryRead(operation: string, run: (req: express.Request, audit: MemoryAudit) => Promise<unknown>): RequestHandler {
-    return async (req, res) => {
-      const audit: MemoryAudit = {};
-      res.locals.auditMemory = audit;
-      const result = await run(req, audit);
-      Object.assign(audit, summarizeMemoryResult(operation, result));
-      res.json(result);
-    };
-  }
-  const memoryRoutes = express.Router();
-  memoryRoutes.get('/memories/core', scope('memory:read'), memoryRead('memory_context', req => store.core(queryScope(req))));
-  memoryRoutes.get('/status', scope('memory:read'), async (req, res) => { res.json(await status.get(queryScope(req))); });
-  memoryRoutes.post('/memories/search', scope('memory:read'), memoryRead('memory_search', (req, audit) => {
-    audit.search_timings_ms = {};
-    return search.search(req.body, audit.search_timings_ms);
-  }));
-  memoryRoutes.get('/namespaces', scope('memory:read'), memoryRead('memory_namespaces', req => store.namespaces(req.query)));
-  memoryRoutes.post('/memories/list', scope('memory:read'), memoryRead('memory_list', req => store.list(req.body)));
-  memoryRoutes.get('/memories', scope('memory:read'), memoryRead('memory_get', req => store.get(req.query)));
-  memoryRoutes.get('/memories/history', scope('memory:read'), memoryRead('memory_history', req => store.history(req.query)));
-  function memoryMutation(operation: 'write' | 'delete'): RequestHandler {
-    return async (req, res) => {
-      const audit: MemoryAudit = {};
-      const work = store[operation]((res.locals.identity as Identity).clientId, req.body, () => { audit.idempotent_replay = true; })
-        .then(result => {
-          res.locals.auditMemory = Object.assign(audit, summarizeMemoryResult(`memory_${operation}`, result));
-          return result;
-        });
-      res.locals.auditWork = work;
-      const result = await work;
-      res.status(result.status === 'conflict' ? 409 : result.status === 'created' ? 201 : 200).json(result);
-    };
-  }
-  memoryRoutes.post('/memories', scope('memory:write'), memoryMutation('write'));
-  memoryRoutes.post('/memories/delete', scope('memory:write'), memoryMutation('delete'));
-  memoryRoutes.get('/tasks', scope('memory:admin'), async (_req, res) => {
-    res.json((await store.pool.query('SELECT memory_id,attempts,failed,available_at,error_code FROM index_jobs ORDER BY available_at LIMIT 100')).rows);
-  });
-  memoryRoutes.post('/journal/records/search', scope('memory:read'), async (req, res) => { res.json(await journal.read(req.body)); });
-  memoryRoutes.post('/journal/events/search', scope('memory:read'), async (req, res) => { res.json(await journal.events(req.body)); });
-  memoryRoutes.post('/journal/records', scope('memory:write'), async (req, res) => { res.json(await journal.write(req.body)); });
+  const memoryRoutes = createMemoryRouter(store, search, status, journal);
   app.use('/v1', memoryRoutes);
   if (cfg.adminEnabled) app.use('/admin', adminRouter(cfg, store.pool, memoryRoutes));
   const journalWeb = express.Router();

@@ -4,11 +4,22 @@ import { visible, type Memory } from './store.js';
 import type { Config } from './config.js';
 import { AppError, rejectSecrets } from './validation.js';
 
+const selectedIds = z.array(z.uuid()).min(1).max(20);
+const completionSchema = z.object({
+  choices: z.array(z.object({ message: z.object({ content: z.string().max(32000) }) })).min(1),
+});
+const suggestionsSchema = z.strictObject({
+  suggestions: z.array(z.strictObject({
+    source_ids: z.array(z.uuid()).min(1),
+    content: z.string().trim().min(1).max(4000),
+  })).max(20),
+});
+
 export async function organize(pool: Pool, cfg: Config, ids: string[], timeout = 30000) {
   if (!cfg.organizeEnabled || !cfg.llmBase || !cfg.llmKey || !cfg.llmModel) throw new AppError(503, 'organize_not_configured');
   const url = new URL(`${cfg.llmBase.replace(/\/$/, '')}/chat/completions`);
   if (url.protocol !== 'https:' && (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) throw new AppError(400, 'unsafe_llm_url');
-  const selected = [...new Set(z.array(z.uuid()).min(1).max(20).parse(ids).map(id => id.toLowerCase()))];
+  const selected = [...new Set(selectedIds.parse(ids).map(id => id.toLowerCase()))];
   const { rows: facts } = await pool.query<Pick<Memory, 'id' | 'version' | 'key' | 'content'>>(
     `SELECT id,version,key,content FROM memories WHERE id=ANY($1::uuid[]) AND ${visible}
      ORDER BY array_position($1::uuid[],id)`, [selected]);
@@ -39,9 +50,8 @@ export async function organize(pool: Pool, cfg: Config, ids: string[], timeout =
   }
   raw += decoder.decode();
   try {
-    const envelope = z.object({ choices: z.array(z.object({ message: z.object({ content: z.string().max(32000) }) })).min(1) }).parse(JSON.parse(raw));
-    const suggestions = z.object({ suggestions: z.array(z.object({ source_ids: z.array(z.uuid()).min(1), content: z.string().trim().min(1).max(4000) }).strict()).max(20) }).strict()
-      .parse(JSON.parse(envelope.choices[0]!.message.content));
+    const envelope = completionSchema.parse(JSON.parse(raw));
+    const suggestions = suggestionsSchema.parse(JSON.parse(envelope.choices[0]!.message.content));
     if (suggestions.suggestions.some(item => item.source_ids.some(id => !selected.includes(id)))) throw new Error('unknown_source');
     rejectSecrets(suggestions);
     return { ...suggestions, input_versions: facts.map(({ id, version }) => ({ id, version })), applied: false };

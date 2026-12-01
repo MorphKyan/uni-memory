@@ -15,14 +15,12 @@ export const scopeShape = {
 export const scopeSchema = z.object(scopeShape).strict();
 export type MemoryScope = z.output<typeof scopeSchema>;
 
-export function scopeSql(scope: MemoryScope, start: number) {
-  const [ns, descendants, tags, type, devices] = Array.from({ length: 5 }, (_, i) => `$${start + i}`);
-  return {
-    sql: `(namespace=ANY(${ns}::text[]) OR (${descendants}::boolean AND EXISTS (
-      SELECT 1 FROM unnest(${ns}::text[]) AS scopes(parent)
-      WHERE left(namespace,length(parent)+1)=parent||'/')))
-      AND tags @> ${tags}::text[] AND (${type}::text IS NULL OR type=${type})
-      AND device_tags @> ${devices}::text[]`,
-    values: [scope.namespaces, scope.include_descendants, scope.tags, scope.type ?? null, scope.device_tags],
-  };
+export const scopeFilter = `(namespace=ANY($1::text[]) OR ($2::boolean AND EXISTS (
+  SELECT 1 FROM unnest($1::text[]) AS scopes(parent)
+  WHERE left(namespace,length(parent)+1)=parent||'/')))
+  AND tags @> $3::text[] AND ($4::text IS NULL OR type=$4)
+  AND device_tags @> $5::text[]`;
+
+export function scopeValues(scope: MemoryScope) {
+  return [scope.namespaces, scope.include_descendants, scope.tags, scope.type ?? null, scope.device_tags];
 }

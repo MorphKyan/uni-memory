@@ -1,6 +1,6 @@
-// 仅注入本地规则；不访问网络、凭据或会话历史。
+// uni-memory:context-hook
 const fs = require('node:fs');
-const path = require('node:path');
+const installedVersion = null;
 const antigravity = process.argv[2] === '--antigravity';
 let input = '';
 
@@ -19,15 +19,17 @@ process.stdin.once('end', () => {
     } else if (event !== 'SubagentStart' && !(event === 'SessionStart' && ['startup', 'clear', 'compact'].includes(data.source))) {
       return;
     }
-    const policy = fs.readFileSync(path.join(__dirname, '../skills/shared-memory/SKILL.md'), 'utf8')
-      .replace(/^---[\s\S]*?---\s*/, '').replace('<!-- uni-memory:skill -->', '').trim();
-    const notice = '共享记忆规则已加载。按当前任务需要使用 uni_memory；先确认分区，缺少背景时读取 memory_context 并按需检索。不要因启动事件重复保存事实';
-    const context = notice + (antigravity ? '。' : '，也不要把父任务的分区盲目用于子任务。') + '\n\n' + policy;
+    let context = event === 'SubagentStart'
+      ? '共享记忆 uni_memory 已接入。请按当前子任务独立确认 namespace，缺少背景时先调用 memory_context；读写与日记按 shared-memory 规则执行。'
+      : '共享记忆 uni_memory 已接入。需要个人或项目背景时先确认 namespace 并调用 memory_context；读写与日记按 shared-memory 规则执行。';
+    if (installedVersion && (antigravity || (event === 'SessionStart' && data.source === 'startup'))) {
+      context += `\n本地 uni-memory 安装版本为 ${installedVersion}。本会话首次回复前，若现有 MCP 提供 uni-memory 的 memory_status，调用一次（namespaces: ["global"]），仅取返回的 version，按语义版本比较。仅当服务端版本更高时，在正常答复后用一句话列出两个版本并提醒用户更新本地 uni-memory 安装。工具不可用、查询失败或版本无法比较时静默跳过。`;
+    }
     const output = antigravity
       ? { injectSteps: [{ systemMessage: { systemMessage: context } }] }
       : { hookSpecificOutput: { hookEventName: event, additionalContext: context } };
     fs.writeSync(1, JSON.stringify(output));
-  } catch { /* 规则缺失或输入无效时退出，不阻塞宿主。 */ }
+  } catch { /* 输入无效时退出，不阻塞宿主。 */ }
   finally { process.exit(0); }
 });
 process.stdin.once('error', () => process.exit(0));

@@ -151,7 +151,7 @@ REST 错误使用 `{error:CODE}`；MCP 工具错误使用 `isError:true` 与 JSO
 
 ## 日记
 
-日记按 Asia/Shanghai 的发生日期读写。事件可跨天关联多条记录，主题及代码库 ID 可选。REST 以 JSON 请求体提交参数。
+日记按 Asia/Shanghai 的发生日期读写。事件可跨天关联多条记录，主题及代码库 ID 可选。REST 以 JSON 请求体提交参数。客户端按[共享记忆策略中的日记写法](shared-memory-policy.md#日记)撰写 `content`。
 
 | MCP | REST | 权限 | 参数 |
 | --- | --- | --- | --- |

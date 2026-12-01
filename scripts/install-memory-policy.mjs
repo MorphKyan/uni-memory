@@ -2,15 +2,14 @@
 import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
+import { stringOptions } from './options.mjs';
+import { contextHookSource } from './plugin-build.mjs';
 import { spawnSync } from 'node:child_process';
 import agentHooks from '../hooks/hooks.json' with { type: 'json' };
 import antigravityHooks from '../antigravity/hooks.json' with { type: 'json' };
 
-const { values, tokens } = parseArgs({ options: {
-  home: { type: 'string' }, client: { type: 'string' }, hooks: { type: 'string' },
-}, tokens: true });
-if (tokens.length !== Object.keys(values).length || Object.values(values).includes('')) throw new Error('安装参数不可重复或为空');
+const values = stringOptions('home', 'client', 'hooks');
 const client = values.client ?? (process.env.CODEBUDDY_PLUGIN_ROOT || process.env.CODEBUDDY_CONFIG_DIR ? 'codebuddy' : 'codex');
 const hookMode = values.hooks ?? 'auto';
 if (!['codex', 'codebuddy', 'antigravity', 'generic'].includes(client) || !['auto', 'on', 'off'].includes(hookMode)) {
@@ -59,7 +58,8 @@ const next = beginCount
 
 const hookScript = join(targetHome, 'hooks', 'uni-memory-context.cjs');
 const oldScript = client === 'generic' ? undefined : await optional(hookScript);
-if (oldScript !== undefined && !oldScript.includes('仅注入本地规则；不访问网络、凭据或会话历史。')) {
+if (oldScript !== undefined && !oldScript.startsWith('// uni-memory:context-hook')
+  && !oldScript.includes('仅注入本地规则；不访问网络、凭据或会话历史。')) {
   throw new Error('已有同名 Hook 不属于本项目，未修改文件');
 }
 
@@ -145,7 +145,7 @@ async function installFile(path, oldText, content, backup = false) {
 
 const hookPlan = await planHooks();
 const skill = await readFile(join(root, 'skills/shared-memory/SKILL.md'), 'utf8');
-const hookSource = hookPlan?.enabled ? await readFile(join(root, 'hooks/uni-memory-context.cjs'), 'utf8') : undefined;
+const hookSource = hookPlan?.enabled ? await contextHookSource() : undefined;
 
 await installFile(agentsPath, previous, next, true);
 await installFile(skillPath, previousSkill, skill);

@@ -7,6 +7,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 const install = (home: string, ...args: string[]) => execFileSync(process.execPath,
   [join(root, 'scripts/install-memory-policy.mjs'), '--home', home, ...args], { stdio: 'pipe' });
 
@@ -27,6 +28,7 @@ test('安装 Hook 保留其他设置及处理器，重复安装不累积，关�
     const own = config.hooks.SessionStart[1];
     const previousNode = process.platform === 'win32' ? 'C:/previous/bin/node.exe' : '/previous/bin/node';
     await writeFile(path, first.replaceAll(process.execPath.replaceAll('\\', '/'), previousNode));
+    await writeFile(join(home, 'hooks/uni-memory-context.cjs'), '// 仅注入本地规则；不访问网络、凭据或会话历史。\n');
     install(home, '--client', 'codex', '--hooks', 'on');
     assert.equal(await readFile(path, 'utf8'), first);
     assert(new RegExp(own.matcher).test('compact'));
@@ -48,8 +50,18 @@ test('安装 Hook 保留其他设置及处理器，重复安装不累积，关�
       const output = JSON.parse(result.stdout).hookSpecificOutput;
       assert.equal(output.hookEventName, event.hook_event_name);
       assert(output.additionalContext.includes('memory_context'));
-      assert(output.additionalContext.includes('不保存密钥、密码、令牌、完整聊天'));
+      assert(output.additionalContext.includes('shared-memory'));
+      if ('source' in event && event.source === 'startup') {
+        assert(output.additionalContext.includes(`安装版本为 ${version}`));
+        assert(output.additionalContext.includes('memory_status'));
+      } else {
+        assert(!output.additionalContext.includes('memory_status'));
+      }
+      if (event.hook_event_name === 'SubagentStart') {
+        assert(output.additionalContext.includes('子任务独立确认 namespace'));
+      }
       assert(!output.additionalContext.includes('name: shared-memory'));
+      assert(!output.additionalContext.includes('Shared Memory Policy v1'));
     }
     for (const input of ['not json', '{}', JSON.stringify({ hook_event_name: 'SessionStart', source: 'resume' }), JSON.stringify({ hook_event_name: 'UserPromptSubmit' })]) {
       const result = run(input); assert.equal(result.status, 0); assert.equal(result.stdout, '');
@@ -79,6 +91,11 @@ test('不明环境不安装 Hook；CodeBuddy 合并 settings；配置损坏时�
     const installed = JSON.parse(await readFile(settings, 'utf8'));
     assert.equal(installed.language, 'zh');
     assert(installed.hooks.SubagentStart);
+    const startup = spawnSync(installed.hooks.SessionStart[0].hooks[0].command, {
+      shell: true, input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }), encoding: 'utf8', timeout: 4000,
+    });
+    assert.equal(startup.status, 0, startup.stderr);
+    assert(JSON.parse(startup.stdout).hookSpecificOutput.additionalContext.includes(`安装版本为 ${version}`));
     const agents = await readFile(join(home, 'AGENTS.md'), 'utf8');
     await writeFile(settings, '{bad');
     assert.throws(() => install(home, '--client', 'codebuddy', '--hooks', 'on'));
@@ -103,10 +120,15 @@ test('原生插件实际产物包含 Skill 和两种启动 Hook，无 resume 或
     assert.equal(new RegExp(config.hooks.SessionStart[0].matcher).test('resume'), false);
     for (const variable of ['PLUGIN_ROOT', 'CODEBUDDY_PLUGIN_ROOT', 'CLAUDE_PLUGIN_ROOT']) {
       const env = { ...process.env, PLUGIN_ROOT: '', CODEBUDDY_PLUGIN_ROOT: '', CLAUDE_PLUGIN_ROOT: '', [variable]: output };
-      const command = config.hooks.SubagentStart[0].hooks[0].command;
-      const result = spawnSync(command, { shell: true, env, input: JSON.stringify({ hook_event_name: 'SubagentStart' }), encoding: 'utf8' });
-      assert.equal(result.status, 0, result.stderr);
-      assert(JSON.parse(result.stdout).hookSpecificOutput.additionalContext.includes('Shared Memory Policy v1'));
+      for (const event of ['SessionStart', 'SubagentStart']) {
+        const command = config.hooks[event][0].hooks[0].command;
+        const input = JSON.stringify({ hook_event_name: event, source: 'startup' });
+        const result = spawnSync(command, { shell: true, env, input, encoding: 'utf8' });
+        assert.equal(result.status, 0, result.stderr);
+        const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+        assert(context.includes('memory_context'));
+        assert.equal(context.includes(`安装版本为 ${version}`), event === 'SessionStart');
+      }
     }
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

@@ -1,15 +1,20 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AppError, decodeCursor, deleteSchema, listCursor, listSchema, memorySelector, namespacesSchema,
   paginate, rejectSecrets, writeSchema } from './validation.js';
-import { scopeSchema, scopeSql, type MemoryScope } from './scope.js';
+import { scopeFilter, scopeSchema, scopeValues, type MemoryScope } from './scope.js';
 import { transaction } from './db.js';
 
 export interface Memory {
   id: string; key: string; content: string; tags: string[]; device_tags: string[]; pinned: boolean;
-  namespace: string; type: 'preference' | 'fact' | 'decision' | 'status';
+  namespace: string; type: NonNullable<MemoryScope['type']>;
   expires_at: string | null; version: number; deleted_at: string | null;
 }
+interface Source { client_id: string; reference: string; excerpt: string; created_at: string }
+type MutationResult =
+  | { status: 'created' | 'updated' | 'merged'; memory: Memory & { sources: Source[] } }
+  | { status: 'conflict'; memory: Memory }
+  | { status: 'deleted'; id: string };
 export const visible = "deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())";
 export interface MemoryStatistics {
   memories: { active: number; pinned: number; expired: number; last_updated_at: string | null };
@@ -31,10 +36,9 @@ function selectMemory(input: unknown) {
 export class Store {
   constructor(public pool: Pool) {}
   async statistics(data: MemoryScope, generation: string | null) {
-    const scope = scopeSql(data, 1);
     // 同一 SQL 快照内统计；记忆范围由调用方指定，索引与任务反映整个实例。
     return (await this.pool.query<MemoryStatistics>(`WITH scoped AS (
-      SELECT * FROM memories WHERE deleted_at IS NULL AND ${scope.sql}
+      SELECT * FROM memories WHERE deleted_at IS NULL AND ${scopeFilter}
     ), valid AS (SELECT id,version FROM memories WHERE ${visible})
     SELECT (SELECT json_build_object(
       'active',count(*) FILTER (WHERE expires_at IS NULL OR expires_at>now())::int,
@@ -47,7 +51,7 @@ export class Store {
         'failed',(SELECT count(*)::int FROM index_jobs WHERE failed),
         'active_generation',(SELECT name FROM index_generations WHERE active))
       FROM valid m LEFT JOIN index_entries e ON e.memory_id=m.id AND e.generation=$6) AS index`,
-    [...scope.values, generation])).rows[0]!;
+    [...scopeValues(data), generation])).rows[0]!;
   }
   async namespaces(input: unknown) {
     const { parent } = namespacesSchema.parse(input);
@@ -58,20 +62,19 @@ export class Store {
   }
   async list(input: unknown) {
     const data = listSchema.parse(input);
-    const scope = scopeSql(data, 1);
     const cursor = decodeCursor(data.cursor, listCursor);
     // 保留 PostgreSQL 的微秒精度，避免 JS Date 截断时间后重复返回上一页末条。
     const result = await this.pool.query<Memory & { cursor_created_at: string }>(`SELECT *,
       to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
-      FROM memories WHERE ${visible} AND ${scope.sql}
+      FROM memories WHERE ${visible} AND ${scopeFilter}
       AND ($6::timestamptz IS NULL OR (created_at,id)>($6::timestamptz,$7::uuid))
-      ORDER BY created_at,id LIMIT $8`, [...scope.values, cursor?.created_at ?? null, cursor?.id ?? null, data.limit + 1]);
+      ORDER BY created_at,id LIMIT $8`, [...scopeValues(data), cursor?.created_at ?? null, cursor?.id ?? null, data.limit + 1]);
     const { items, next_cursor } = paginate(result.rows, data.limit, row => ({ created_at: row.cursor_created_at, id: row.id }));
     return { memories: items.map(({ cursor_created_at, ...memory }) => memory), next_cursor };
   }
   async get(input: unknown) {
     const { where, values } = selectMemory(input);
-    const { rows: [memory] } = await this.pool.query<Memory & { sources: { client_id: string; reference: string; excerpt: string; created_at: string }[] }>(
+    const { rows: [memory] } = await this.pool.query<Memory & { sources: Source[] }>(
       `SELECT m.*, (SELECT coalesce(json_agg(s), '[]') FROM (${selectSources('m.id')}) s) AS sources
        FROM memories m WHERE ${where} AND ${visible}`, values);
     if (!memory) throw new AppError(404, 'memory_not_found');
@@ -86,24 +89,26 @@ export class Store {
     return rows[0]!.version === null ? [] : rows;
   }
   async core(input: unknown) {
-    const scope = scopeSql(scopeSchema.parse(input), 1);
-    return (await this.pool.query<Memory>(`SELECT * FROM memories WHERE pinned AND ${visible} AND ${scope.sql} ORDER BY (key='overview') DESC, updated_at DESC, id LIMIT 50`, scope.values)).rows;
+    const scope = scopeSchema.parse(input);
+    return (await this.pool.query<Memory>(`SELECT * FROM memories WHERE pinned AND ${visible} AND ${scopeFilter}
+      ORDER BY (key='overview') DESC, updated_at DESC, id LIMIT 50`, scopeValues(scope))).rows;
   }
   private async idempotent(actor: string, key: string, request: unknown, onReplay: (() => void) | undefined,
-    run: (client: PoolClient) => Promise<Record<string, unknown>>) {
-    const hash = createHash('sha256').update(JSON.stringify(request)).digest('hex');
+    run: (client: PoolClient) => Promise<MutationResult>): Promise<MutationResult> {
+    const requestHash = hash('sha256', JSON.stringify(request));
     return transaction(this.pool, async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`idem:${actor}:${key}`]);
-      const prior = (await client.query('SELECT request_hash, result FROM idempotency WHERE client_id=$1 AND key=$2', [actor, key])).rows[0];
+      const prior = (await client.query<{ request_hash: string; result: MutationResult }>(
+        'SELECT request_hash, result FROM idempotency WHERE client_id=$1 AND key=$2', [actor, key])).rows[0];
       if (prior) {
-        if (prior.request_hash !== hash) throw new AppError(409, 'idempotency_key_reused');
+        if (prior.request_hash !== requestHash) throw new AppError(409, 'idempotency_key_reused');
         onReplay?.();
-        return prior.result as Record<string, unknown>;
+        return prior.result;
       }
       const result = await run(client);
-      const id = (result.memory as Memory | undefined)?.id ?? result.id;
+      const id = result.status === 'deleted' ? result.id : result.memory.id;
       await client.query('INSERT INTO idempotency(client_id,key,request_hash,memory_id,result) VALUES($1,$2,$3,$4,$5)',
-        [actor, key, hash, id, JSON.stringify(result)]);
+        [actor, key, requestHash, id, JSON.stringify(result)]);
       return result;
     });
   }
@@ -118,7 +123,7 @@ export class Store {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['memory', data.namespace, data.key])]);
       const old = (await client.query<Memory>('SELECT * FROM memories WHERE namespace=$1 AND key=$2 FOR UPDATE', [data.namespace, data.key])).rows[0];
       let memory: Memory;
-      let status = 'created';
+      let status: 'created' | 'merged' | 'updated' = 'created';
       if (old) {
         const devices = data.device_tags ?? old.device_tags;
         const same = old.content === data.content && JSON.stringify(old.tags) === JSON.stringify(data.tags)
@@ -144,7 +149,7 @@ export class Store {
       }
       const addedSource = await client.query(`INSERT INTO memory_sources(memory_id,client_id,reference,excerpt) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
         [memory.id, actor, data.source.reference, data.source.excerpt]);
-      const result = { ...memory, sources: (await client.query(selectSources('$1'), [memory.id])).rows };
+      const result = { ...memory, sources: (await client.query<Source>(selectSources('$1'), [memory.id])).rows };
       if (status !== 'merged' || addedSource.rowCount) {
         await client.query('INSERT INTO memory_events(memory_id, version, client_id, snapshot) VALUES($1,$2,$3,$4)',
           [memory.id, memory.version, actor, JSON.stringify(result)]);
@@ -161,7 +166,7 @@ export class Store {
       if (memory.version !== data.expected_version) return { status: 'conflict', memory };
       await client.query('DELETE FROM memory_events WHERE memory_id=$1', [data.id]);
       await client.query('DELETE FROM memory_sources WHERE memory_id=$1', [data.id]);
-      const result = { status: 'deleted', id: data.id };
+      const result: MutationResult = { status: 'deleted', id: data.id };
       await client.query('UPDATE idempotency SET result=$2 WHERE memory_id=$1', [data.id, JSON.stringify(result)]);
       await client.query(`UPDATE memories SET key=NULL,content=NULL,tags='{}',device_tags='{}',pinned=false,expires_at=NULL,
         namespace='global',type='fact',

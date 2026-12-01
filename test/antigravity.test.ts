@@ -47,8 +47,10 @@ test('Antigravity 独立安装保留其他 Hook、使用 SessionStart 与 inject
       assert.equal(output.injectSteps.length, 1);
       const text = output.injectSteps[0].systemMessage.systemMessage;
       assert(text.includes('memory_context'));
-      assert(text.includes('Shared Memory Policy v1'));
+      assert(text.includes('memory_status'));
+      assert(text.includes('shared-memory'));
       assert(!text.includes('name: shared-memory'));
+      assert(!text.includes('Shared Memory Policy v1'));
     }
     for (const ignored of ['not json', '[]', JSON.stringify({ hookEventName: 'PreToolUse' })]) {
       const result = run(ignored);
@@ -117,7 +119,9 @@ test('Antigravity 原生插件打包符合规范并支持可选 mcp_config.json'
       encoding: 'utf8',
     });
     assert.equal(executed.status, 0, executed.stderr);
-    assert(JSON.parse(executed.stdout).injectSteps[0].systemMessage.systemMessage.includes('Shared Memory Policy v1'));
+    const context = JSON.parse(executed.stdout).injectSteps[0].systemMessage.systemMessage;
+    assert(context.includes('memory_context'));
+    assert(context.includes(`安装版本为 ${manifest.version}`));
 
     const withBearer = join(directory, 'with-bearer');
     execFileSync(process.execPath, [script, '--output', withBearer, '--mcp-url', 'https://memory.example.com/mcp', '--hooks', 'off'], { stdio: 'pipe' });
