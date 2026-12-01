@@ -14,7 +14,6 @@ import { config } from '../src/config.js';
 import { createPool } from '../src/db.js';
 import { migrate } from '../src/migrations.js';
 import { Qdrant } from '../src/qdrant.js';
-import { Store } from '../src/store.js';
 
 test('管理台强制 HTTPS、独立双因素会话、登录限流和审计', async t => {
   const connection = process.env.DATABASE_URL;
@@ -41,8 +40,7 @@ test('管理台强制 HTTPS、独立双因素会话、登录限流和审计', as
   const cfg = config({ PUBLIC_URL: origin, TRUST_PROXY: 'loopback', ADMIN_ENABLED: 'true',
     ADMIN_USERNAME: input.username, ADMIN_SECRET_FILE: path, QDRANT_URL: process.env.QDRANT_URL });
   const qdrant = new Qdrant(cfg);
-  const store = new Store(pool);
-  server.on('request', createApp({ cfg, qdrant, store }));
+  server.on('request', createApp({ cfg, qdrant, pool }));
   function request(route: string, body?: unknown, headers: Record<string, string> = {}) {
     return fetch(base + route, {
       method: body === undefined ? 'GET' : 'POST',

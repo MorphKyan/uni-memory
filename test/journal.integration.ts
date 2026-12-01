@@ -10,7 +10,6 @@ import { config } from '../src/config.js';
 import { createPool } from '../src/db.js';
 import { migrate } from '../src/migrations.js';
 import { Qdrant } from '../src/qdrant.js';
-import { Store } from '../src/store.js';
 import { createBearer } from '../src/tokens.js';
 
 test('日记经 REST 与 MCP 跨天关联、幂等写入和更正，浏览页独立提供', async t => {
@@ -36,8 +35,7 @@ test('日记经 REST 与 MCP 跨天关联、幂等写入和更正，浏览页独
   const base = `http://127.0.0.1:${address.port}`;
   const cfg = config({ PUBLIC_URL: base });
   const qdrant = new Qdrant(cfg);
-  const store = new Store(pool);
-  server.on('request', createApp({ cfg, qdrant, store }));
+  server.on('request', createApp({ cfg, qdrant, pool }));
   const writer = (await createBearer(pool, { client_id: 'journal-writer', scopes: ['memory:read', 'memory:write'] })).token;
   const reader = (await createBearer(pool, { client_id: 'journal-reader', scopes: ['memory:read'] })).token;
   function post(path: string, input: unknown, token?: string) {

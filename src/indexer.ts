@@ -16,27 +16,30 @@ export class Indexer {
   start() {
     const tick = () => {
       if (this.stopped) return;
-      this.current = this.tick().catch(() => { /* 依赖错误不输出请求或正文，任务状态可供查询。 */ });
-      void this.current.finally(() => { if (!this.stopped) this.timer = setTimeout(tick, 1000); });
+      this.current = this.tick().catch(() => false).then(processed => {
+        if (!this.stopped) this.timer = setTimeout(tick, processed ? 0 : 1000);
+      });
     };
     tick();
   }
   async stop() { this.stopped = true; clearTimeout(this.timer); await this.current; }
 
-  private async ensureCollection(client: PoolClient, name: string, dimensions: number) {
-    await this.qdrant.ensure(name, dimensions, async () => {
+  private async checkCollection(client: PoolClient) {
+    const target = this.target;
+    if (!target || performance.now() < this.nextCollectionCheck) return;
+    await this.qdrant.ensure(target.name, target.embedder.dimensions, async () => {
       // 先撤销覆盖记录再建空集合，中途重启仍能从数据库补齐所有向量。
       await client.query(`WITH inactive AS (UPDATE index_generations SET active=false WHERE name=$1)
-        DELETE FROM index_entries WHERE generation=$1`, [name]);
+        DELETE FROM index_entries WHERE generation=$1`, [target.name]);
     });
-    this.nextCollectionCheck = Date.now() + 60_000;
+    this.nextCollectionCheck = performance.now() + 60_000;
   }
 
   private async indexMemory(client: PoolClient, memory: Memory) {
     const target = this.target;
     let vector: number[] | undefined;
     if (!memory.deleted_at && target) {
-      await this.ensureCollection(client, target.name, target.embedder.dimensions);
+      await this.checkCollection(client);
       vector = await target.embedder.embed(memory.content);
     }
     await client.query('BEGIN');
@@ -47,7 +50,12 @@ export class Indexer {
         for (const { name } of generations.rows) await this.qdrant.delete(name, memory.id);
         await client.query('DELETE FROM index_entries WHERE memory_id=$1', [memory.id]);
       } else if (target && vector) {
-        await this.qdrant.upsert(target.name, memory, vector);
+        try {
+          await this.qdrant.upsert(target.name, memory, vector);
+        } catch (error) {
+          this.nextCollectionCheck = 0;
+          throw error;
+        }
         await client.query(`INSERT INTO index_entries(generation,memory_id,version) VALUES($1,$2,$3)
           ON CONFLICT(generation,memory_id) DO UPDATE SET version=EXCLUDED.version`, [target.name, memory.id, memory.version]);
       }
@@ -81,17 +89,20 @@ export class Indexer {
     let broken = false;
     try {
       locked = (await client.query('SELECT pg_try_advisory_lock(170041,2) AS locked')).rows[0].locked;
-      if (!locked) return;
+      if (!locked) return false;
       const target = this.target;
       if (target) {
-        await client.query(`WITH generation AS (
+        const { rows } = await client.query<{ created: boolean }>(`WITH generation AS (
           INSERT INTO index_generations(name,model,dtype,dimensions) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING name
-        ) INSERT INTO index_jobs(memory_id) SELECT id FROM memories WHERE EXISTS (SELECT 1 FROM generation) ${upsertIndexJob}`,
+        ), queued AS (
+          INSERT INTO index_jobs(memory_id) SELECT id FROM memories WHERE EXISTS (SELECT 1 FROM generation) ${upsertIndexJob}
+        ) SELECT EXISTS (SELECT 1 FROM generation) AS created`,
         [target.name, target.embedder.model, target.embedder.dtype, target.embedder.dimensions]);
+        if (rows[0]!.created) this.nextCollectionCheck = 0;
       }
-      const job = (await client.query<Memory>(`SELECT m.* FROM index_jobs j JOIN memories m ON m.id=j.memory_id
+      const { rows: [job, nextJob] } = await client.query<Memory>(`SELECT m.* FROM index_jobs j JOIN memories m ON m.id=j.memory_id
         WHERE NOT j.failed AND j.available_at<=now() AND ($1::boolean OR m.deleted_at IS NOT NULL)
-        ORDER BY j.available_at, j.memory_id LIMIT 1`, [!!target])).rows[0];
+        ORDER BY j.available_at, j.memory_id LIMIT 2`, [!!target]);
       if (job) {
         try {
           await this.indexMemory(client, job);
@@ -104,10 +115,11 @@ export class Indexer {
           throw error;
         }
       }
-      if (target) {
-        if (Date.now() >= this.nextCollectionCheck) await this.ensureCollection(client, target.name, target.embedder.dimensions);
+      if (target && !nextJob) {
+        await this.checkCollection(client);
         await this.activateWhenComplete(client, target.name);
       }
+      return !!job;
     } finally {
       try {
         if (client.getTransactionStatus() !== 'I') await client.query('ROLLBACK');

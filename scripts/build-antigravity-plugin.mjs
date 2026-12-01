@@ -10,7 +10,7 @@ const url = options['mcp-url'] && mcpUrl(options['mcp-url'], true);
 const hookMode = options.hooks ?? 'on';
 if (!['on', 'off'].includes(hookMode)) throw new Error('--hooks 仅支持 on 或 off');
 const authMode = options.auth ?? 'bearer';
-if (!['bearer', 'oauth', 'none'].includes(authMode)) throw new Error('--auth 仅支持 bearer、oauth 或 none');
+if (!['bearer', 'oauth'].includes(authMode)) throw new Error('--auth 仅支持 bearer 或 oauth');
 if (options.auth && !url) throw new Error('--auth 需要配合 --mcp-url 使用');
 if ((authMode === 'oauth') !== Boolean(options['client-id'])) throw new Error('--auth oauth 与 --client-id 必须配合使用');
 
@@ -44,7 +44,7 @@ if (url) {
         description: '具备 memory:read 和 memory:write 权限的客户端 Bearer 令牌。',
       },
     ];
-  } else if (authMode === 'oauth') {
+  } else {
     server.oauth = { clientId: options['client-id'] };
   }
   await writeJson(join(output, 'mcp_config.json'), { mcpServers: { uni_memory: server } });

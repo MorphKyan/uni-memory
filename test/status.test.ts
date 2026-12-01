@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MemoryStatus } from '../src/status.js';
+import type { Pool } from 'pg';
+import { MemoryStatus, type MemoryStatistics } from '../src/status.js';
 import { collectionName, EmbeddingWorker, type Embedder } from '../src/embedding.js';
-import type { MemoryStatistics, Store } from '../src/store.js';
 import type { Qdrant } from '../src/qdrant.js';
 
 const input = { namespaces: ['global'] };
@@ -15,14 +15,15 @@ function fixture() {
     memories: { active: 2, pinned: 1, expired: 0, last_updated_at: null },
     index: { total: 3, indexed: 3, queued: 0, failed: 0, active_generation: collectionName(embedder) },
   };
-  const store = { statistics: async () => statistics } as unknown as Store;
+  const database = { query: async () => ({ rows: [statistics] }) };
+  const pool = database as unknown as Pool;
   const qdrant = { collectionNames: async () => [collectionName(embedder)] } as unknown as Qdrant;
-  return { embedder, statistics, store, qdrant };
+  return { embedder, statistics, database, pool, qdrant };
 }
 
 test('status 区分模型最近观测、未配置与加载状态，查询不执行推理', async () => {
-  const { store, qdrant, embedder } = fixture();
-  const service = new MemoryStatus(store, qdrant, embedder);
+  const { pool, qdrant, embedder } = fixture();
+  const service = new MemoryStatus(pool, qdrant, embedder);
   for (const state of ['unloaded', 'loading', 'failed', 'ready'] as const) {
     embedder.status = { state, error_code: state === 'failed' ? 'model_files_not_found' : null };
     const result = await service.get(input);
@@ -33,12 +34,12 @@ test('status 区分模型最近观测、未配置与加载状态，查询不执�
     assert(result.uptime_seconds >= 0);
     assert(Number.isFinite(Date.parse(result.checked_at)));
   }
-  assert.equal((await new MemoryStatus(store, qdrant).get(input)).embedding.state, 'disabled');
+  assert.equal((await new MemoryStatus(pool, qdrant).get(input)).embedding.state, 'disabled');
 });
 
 test('status 核对集合与版本，积压和失败任务使总体状态降级', async () => {
-  const { store, qdrant, embedder, statistics } = fixture();
-  const service = new MemoryStatus(store, qdrant, embedder);
+  const { pool, qdrant, embedder, statistics } = fixture();
+  const service = new MemoryStatus(pool, qdrant, embedder);
   statistics.index.active_generation = 'old-collection';
   assert.equal((await service.get(input)).search_mode, 'keyword');
   statistics.index.active_generation = collectionName(embedder);
@@ -59,8 +60,8 @@ test('status 核对集合与版本，积压和失败任务使总体状态降级'
 });
 
 test('status 局部依赖失败保留可用统计，不泄露原始错误；非法输入先拒绝', async () => {
-  const { store, qdrant, embedder } = fixture();
-  const service = new MemoryStatus(store, qdrant, embedder);
+  const { database, pool, qdrant, embedder } = fixture();
+  const service = new MemoryStatus(pool, qdrant, embedder);
   let probes = 0;
   qdrant.collectionNames = async () => { probes++; throw new Error('synthetic-private-upstream'); };
   const fallback = await service.get(input);
@@ -68,7 +69,7 @@ test('status 局部依赖失败保留可用统计，不泄露原始错误；非�
   assert.equal(fallback.search_mode, 'keyword');
   assert.equal(fallback.qdrant, 'unavailable');
   assert.equal(fallback.memories?.active, 2);
-  store.statistics = async () => { throw new Error('synthetic-private-database'); };
+  database.query = async () => { throw new Error('synthetic-private-database'); };
   const unavailable = await service.get(input);
   assert.equal(unavailable.status, 'unavailable');
   assert.equal(unavailable.search_mode, 'unavailable');

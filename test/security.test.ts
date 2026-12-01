@@ -13,6 +13,7 @@ import { createOAuth } from '../src/oauth.js';
 import type Provider from 'oidc-provider';
 import { errors } from 'oidc-provider';
 import { organize } from '../src/organize.js';
+import { Store } from '../src/store.js';
 
 test('权限与公网 URL 校验', () => {
   assert.throws(() => requireScope({ clientId: 'r', scopes: ['memory:read'] }, 'memory:write'));
@@ -66,7 +67,7 @@ test('OAuth 表单校验部署令牌、同源 Origin 和 CSRF', async () => {
       else res.status(404).end();
     },
   } as unknown as Provider;
-  const app = createApp({ cfg, provider, store: { pool: {} }, qdrant: {} } as unknown as Parameters<typeof createApp>[0]);
+  const app = createApp({ cfg, provider, pool: {}, qdrant: {} } as unknown as Parameters<typeof createApp>[0]);
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   try {
     const address = server.address(); assert(address && typeof address !== 'string');
@@ -125,7 +126,7 @@ test('OAuth 要求在部署环境配置有效令牌', async () => {
   }
 });
 
-test('管理台默认关闭，独立 Bearer 可访问且权限不足触发质询', async () => {
+test('管理台默认关闭，独立 Bearer 可访问且权限不足触发质询', async t => {
   const deploymentToken = 'synthetic-deployment-token-for-authorization';
   const reader = 'synthetic-static-bearer-read-client';
   const writer = 'synthetic-static-bearer-write-client';
@@ -137,15 +138,16 @@ test('管理台默认关闭，独立 Bearer 可访问且权限不足触发质询
     makeRecord(writer, 'synthetic-writer', ['memory:read', 'memory:write']),
   ]);
   const actors: string[] = [];
+  t.mock.method(Store.prototype, 'write', async (clientId: string) => {
+    actors.push(clientId);
+    return { status: 'deleted', id: 'synthetic-deleted-memory' };
+  });
   const app = createApp({
     cfg: config({ DEPLOYMENT_TOKEN: deploymentToken }),
-    store: {
-      pool: { query: async (sql: string, args: string[]) => ({
-        rows: sql.includes('FROM client_tokens') ? [records.get(args[0]!)] : [],
-      }) },
-      namespaces: async () => { throw new SyntaxError('synthetic server-side parse error'); },
-      write: async (clientId: string) => { actors.push(clientId); return { status: 'created' }; },
-    },
+    pool: { query: async (sql: string, args: string[]) => {
+      if (sql.includes('GROUP BY namespace')) throw new SyntaxError('synthetic server-side parse error');
+      return { rows: sql.includes('FROM client_tokens') ? [records.get(args[0]!)] : [] };
+    } },
     provider: {
       callback: () => (_req: express.Request, res: express.Response) => res.status(404).end(),
       AccessToken: { find: async () => undefined },
@@ -202,7 +204,7 @@ test('代理 Host 不影响应用；非可信来源不能伪造 OAuth HTTPS', as
     const provider = { callback: () => (req: express.Request, res: express.Response) => {
       res.json({ protocol: req.headers['x-forwarded-proto'], forwardedHost: req.headers['x-forwarded-host'] ?? null });
     } } as unknown as Provider;
-    const app = createApp({ cfg, provider, store: { pool: {} }, qdrant: {} } as unknown as Parameters<typeof createApp>[0]);
+    const app = createApp({ cfg, provider, pool: {}, qdrant: {} } as unknown as Parameters<typeof createApp>[0]);
     const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
     try {
       const address = server.address(); assert(address && typeof address !== 'string');

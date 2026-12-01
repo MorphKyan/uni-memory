@@ -3,13 +3,14 @@ import { fileURLToPath } from 'node:url';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { createMcpHandler, validateHostHeader } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import type { Pool } from 'pg';
 import type Provider from 'oidc-provider';
 import type { Config } from './config.js';
 import { authentication, bearerChallenge, InsufficientScope } from './auth.js';
 import { mountOAuth } from './oauth.js';
 import { createMcpServer } from './mcp.js';
 import { AppError } from './validation.js';
-import type { Store } from './store.js';
+import { Store } from './store.js';
 import { Search } from './search.js';
 import type { Qdrant } from './qdrant.js';
 import type { Embedder } from './embedding.js';
@@ -19,7 +20,7 @@ import { createMemoryRouter } from './memory-router.js';
 import { adminRouter } from './admin.js';
 import { Journal } from './journal.js';
 
-interface Services { store: Store; qdrant: Qdrant; cfg: Config; provider?: Provider; embedder?: Embedder }
+interface Services { pool: Pool; qdrant: Qdrant; cfg: Config; provider?: Provider; embedder?: Embedder }
 export function rateLimit(limit: number): RequestHandler {
   const clients = new Map<string, { count: number; until: number }>();
   return (req, res, next) => {
@@ -45,16 +46,17 @@ export function rateLimit(limit: number): RequestHandler {
     next();
   };
 }
-export function createApp({ cfg, store, qdrant, provider, embedder }: Services) {
+export function createApp({ cfg, pool, qdrant, provider, embedder }: Services) {
   const app = express();
   const metadataPath = '/.well-known/oauth-protected-resource/mcp';
   const metadataUrl = provider && new URL(metadataPath, cfg.publicUrl).href;
-  const search = new Search(store, qdrant, embedder);
-  const status = new MemoryStatus(store, qdrant, embedder);
-  const journal = new Journal(store.pool);
+  const store = new Store(pool);
+  const search = new Search(pool, qdrant, embedder);
+  const status = new MemoryStatus(pool, qdrant, embedder);
+  const journal = new Journal(pool);
   app.disable('x-powered-by');
   if (cfg.trustProxy.length) app.set('trust proxy', cfg.trustProxy);
-  app.use(auditRequests(store.pool));
+  app.use(auditRequests(pool));
   app.use((req, res, next) => {
     const host = validateHostHeader(req.headers.host, cfg.allowedHosts);
     if (!host.ok) {
@@ -77,7 +79,7 @@ export function createApp({ cfg, store, qdrant, provider, embedder }: Services) 
   app.use(['/oauth/auth', '/oauth/token'], rateLimit(30));
   app.get('/healthz', (_req, res) => { res.json({ status: 'ok' }); });
   app.get('/readyz', async (_req, res) => {
-    const [database, vectors] = await Promise.allSettled([store.pool.query('SELECT 1'), qdrant.collectionNames()]);
+    const [database, vectors] = await Promise.allSettled([pool.query('SELECT 1'), qdrant.collectionNames()]);
     const ready = { database: database.status === 'fulfilled', qdrant: vectors.status === 'fulfilled' };
     res.status(ready.database && ready.qdrant ? 200 : 503).json({ ...ready, embedding_configured: !!cfg.model });
   });
@@ -87,10 +89,10 @@ export function createApp({ cfg, store, qdrant, provider, embedder }: Services) 
     });
     mountOAuth(app, provider, cfg);
   }
-  app.use(['/v1', '/mcp'], authentication(store.pool, cfg.resource, provider, metadataUrl), express.json({ limit: '32kb' }));
-  const memoryRoutes = createMemoryRouter(store, search, status, journal);
+  app.use(['/v1', '/mcp'], authentication(pool, cfg.resource, provider, metadataUrl), express.json({ limit: '32kb' }));
+  const memoryRoutes = createMemoryRouter(pool, store, search, status, journal);
   app.use('/v1', memoryRoutes);
-  if (cfg.adminEnabled) app.use('/admin', adminRouter(cfg, store.pool, memoryRoutes));
+  if (cfg.adminEnabled) app.use('/admin', adminRouter(cfg, pool, memoryRoutes));
   const journalWeb = express.Router();
   journalWeb.use((_req, res, next) => {
     res.setHeader('Content-Security-Policy',

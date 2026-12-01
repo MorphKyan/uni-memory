@@ -9,7 +9,7 @@ import { memoryType } from './scope.js';
 
 const routes = new Set([
   '/', '/healthz', '/readyz', '/mcp',
-  '/v1/memories', '/v1/memories/core', '/v1/memories/search', '/v1/memories/history',
+  '/v1/memories', '/v1/memories/context', '/v1/memories/search', '/v1/memories/history',
   '/v1/memories/list', '/v1/memories/delete', '/v1/status', '/v1/namespaces', '/v1/tasks',
   '/v1/journal/records', '/v1/journal/records/search', '/v1/journal/events/search',
   '/oauth/auth', '/oauth/token', '/oauth/token/revocation', '/oauth/jwks', '/oauth/.well-known/oauth-authorization-server',
@@ -159,6 +159,7 @@ export function auditRequests(pool: Pool): RequestHandler {
     async function record(finished: boolean) {
       const duration = Math.round(performance.now() - time);
       const status = finished || res.headersSent ? res.statusCode : null;
+      if (finished && status === 200 && (route === '/healthz' || route === '/readyz')) return;
       // 连接断开时，已开始的变更仍可能提交。
       const work = res.locals.auditWork as Promise<unknown> | undefined;
       if (!finished && work) await work.catch(() => undefined);

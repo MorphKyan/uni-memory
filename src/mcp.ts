@@ -56,7 +56,7 @@ export function createMcpServer(store: Store, search: Search, status: MemoryStat
   tool('memory_history', '按 id 或 namespace+key 查看未删除记忆的变更历史与来源。', memorySelector, 'memory:read', input => store.history(input));
   tool('memory_delete', '按 id 与 expected_version 永久清除记忆及其来源与历史（不可撤销），每次新操作用唯一 idempotency_key。', deleteSchema, 'memory:write',
     (input, metrics) => store.delete(identity.clientId, input, () => { metrics.idempotent_replay = true; }));
-  tool('memory_context', '读取指定 namespaces 的 key=overview 总览及置顶有效记忆，适合会话起步补全背景。', scopeSchema, 'memory:read', input => store.core(input));
+  tool('memory_context', '读取指定 namespaces 的 key=overview 总览及置顶有效记忆，适合会话起步补全背景。', scopeSchema, 'memory:read', input => store.context(input));
   tool('memory_namespaces', '列出含有效记忆的分区及直属条目数，可用 parent 过滤自身及子分区。', namespacesSchema, 'memory:read', input => store.namespaces(input));
   tool('memory_list', '分页浏览指定 namespaces 下的有效记忆（按创建时间与 id 升序，用 next_cursor 续页）；返回正文与属性，来源与历史另查。', listSchema, 'memory:read', input => store.list(input));
   tool('memory_status', '统计指定 scope 的记忆数量并采样服务、数据库、向量库及索引状态（不触发模型加载）。', scopeSchema, 'memory:read', input => status.get(input));

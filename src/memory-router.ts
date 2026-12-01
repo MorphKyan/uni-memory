@@ -1,4 +1,5 @@
 import express, { type RequestHandler } from 'express';
+import type { Pool } from 'pg';
 import { requireScope, type Identity } from './auth.js';
 import { summarizeMemoryResult, type MemoryAudit } from './audit.js';
 import { listIndexJobs } from './index-jobs.js';
@@ -32,7 +33,7 @@ function memoryRead(operation: string, run: (req: express.Request, audit: Memory
   };
 }
 
-export function createMemoryRouter(store: Store, search: Search, status: MemoryStatus, journal: Journal) {
+export function createMemoryRouter(pool: Pool, store: Store, search: Search, status: MemoryStatus, journal: Journal) {
   const router = express.Router();
   const read = scope('memory:read');
   const write = scope('memory:write');
@@ -51,7 +52,7 @@ export function createMemoryRouter(store: Store, search: Search, status: MemoryS
     };
   }
 
-  router.get('/memories/core', read, memoryRead('memory_context', req => store.core(queryScope(req))));
+  router.get('/memories/context', read, memoryRead('memory_context', req => store.context(queryScope(req))));
   router.get('/status', read, async (req, res) => { res.json(await status.get(queryScope(req))); });
   router.post('/memories/search', read, memoryRead('memory_search', (req, audit) => {
     audit.search_timings_ms = {};
@@ -64,7 +65,7 @@ export function createMemoryRouter(store: Store, search: Search, status: MemoryS
   router.post('/memories', write, memoryMutation('write'));
   router.post('/memories/delete', write, memoryMutation('delete'));
   router.get('/tasks', scope('memory:admin'), async (_req, res) => {
-    res.json(await listIndexJobs(store.pool, 100));
+    res.json(await listIndexJobs(pool, 100));
   });
   router.post('/journal/records/search', read, async (req, res) => { res.json(await journal.read(req.body)); });
   router.post('/journal/events/search', read, async (req, res) => { res.json(await journal.events(req.body)); });

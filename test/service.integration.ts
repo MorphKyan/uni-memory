@@ -53,7 +53,7 @@ before(async () => {
   writer = (await createBearer(pool, { client_id: 'codex-test', scopes: ['memory:read', 'memory:write'] })).token;
   reader = (await createBearer(pool, { client_id: 'codebuddy-test', scopes: ['memory:read'] })).token;
   admin = (await createBearer(pool, { client_id: 'admin-test', scopes: ['memory:admin'] })).token;
-  server.on('request', createApp({ cfg, store, qdrant }));
+  server.on('request', createApp({ cfg, pool, qdrant }));
 });
 after(async () => {
   if (server) await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
@@ -162,7 +162,7 @@ test('CLI 管理现有 Bearer 的数据操作，并统计 REST 和 MCP 审计', 
 
 test('审计关联可信来源、实际记忆变更、幂等重试和分页返回量', async () => {
   const { token } = await createBearer(pool, { client_id: 'audit-mutations', scopes: ['memory:read', 'memory:write'] });
-  const server = createApp({ cfg: { ...cfg, trustProxy: ['loopback', '192.0.2.0/24'] }, store, qdrant })
+  const server = createApp({ cfg: { ...cfg, trustProxy: ['loopback', '192.0.2.0/24'] }, pool, qdrant })
     .listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address(); assert(address && typeof address !== 'string');
@@ -256,14 +256,29 @@ test('管理权限的 Bearer 通过 REST 完成读写、版本冲突、来源历
   }
 });
 
-test('真实数据库迁移可重复执行，健康检查区分依赖', async () => {
+test('真实数据库迁移可重复执行，健康检查区分依赖并审计失败', async t => {
   assert.deepEqual(await migrate(pool, await readMigrations()), []);
+  assert.equal((await pool.query("SELECT to_regclass('admin_password') AS name")).rows[0].name, null);
   const health = await fetch(`${base}/healthz`);
   assert.equal(health.status, 200);
   assert.deepEqual(await health.json(), { status: 'ok' });
   assert.equal(health.headers.get('x-powered-by'), null);
   assert.equal((await fetch(`${base}/memories`)).status, 404);
-  assert.equal((await fetch(`${base}/readyz`)).status, 200);
+  const ready = await fetch(`${base}/readyz`);
+  assert.equal(ready.status, 200);
+
+  t.mock.method(qdrant, 'collectionNames', async () => { throw new Error('synthetic vector outage'); });
+  const unavailable = await fetch(`${base}/readyz`);
+  assert.equal(unavailable.status, 503);
+  const requestIds = [health, ready, unavailable].map(response => response.headers.get('x-request-id'));
+  assert(requestIds.every(Boolean));
+  let rows;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    rows = (await pool.query('SELECT request_id,status FROM request_audit WHERE request_id=ANY($1::uuid[])', [requestIds])).rows;
+    if (rows.some(row => row.request_id === requestIds[2])) break;
+    await delay(10);
+  }
+  assert.deepEqual(rows, [{ request_id: requestIds[2], status: 503 }]);
 });
 
 test('分区总览隔离、优先返回并沿用版本冲突与删除规则', async () => {
@@ -279,22 +294,22 @@ test('分区总览隔离、优先返回并沿用版本冲突与删除规则', as
     assert.equal(updated.status, 'updated');
     assert.equal((await store.write('overview-test', { ...input, expected_version: memory.version, idempotency_key: randomUUID() })).status, 'conflict');
   }
-  // 超过 core 上限的较新置顶事实也应为总览保留位置。
+  // 超过上下文上限的较新置顶事实也应为总览保留位置。
   for (let i = 0; i < 51; i++) {
     const created = await store.write('overview-test', { ...fact(`detail.${i}`), namespace: namespaces[0], pinned: true });
     ids.push(writtenMemory(created).id);
   }
-  const exact = await store.core({ namespaces: [namespaces[0]] });
+  const exact = await store.context({ namespaces: [namespaces[0]] });
   assert.equal(exact.length, 50);
   assert.equal(exact[0]!.key, 'overview');
   assert(exact.every(memory => memory.namespace === namespaces[0]));
-  const descendants = await store.core({ namespaces: [namespaces[0]], include_descendants: true });
+  const descendants = await store.context({ namespaces: [namespaces[0]], include_descendants: true });
   assert.deepEqual(new Set(descendants.slice(0, 2).map(memory => memory.namespace)), new Set(namespaces));
   for (const id of ids) {
     const memory = await store.get({ id });
     await store.delete('overview-test', { id, expected_version: memory.version, idempotency_key: randomUUID() });
   }
-  assert.deepEqual(await store.core({ namespaces: [namespaces[0]], include_descendants: true }), []);
+  assert.deepEqual(await store.context({ namespaces: [namespaces[0]], include_descendants: true }), []);
   // 清理本用例的合成墓碑与任务，保持后续索引测试的队列规模。
   await pool.query('DELETE FROM index_jobs WHERE memory_id=ANY($1::uuid[])', [ids]);
   await pool.query('DELETE FROM idempotency WHERE memory_id=ANY($1::uuid[])', [ids]);
@@ -372,11 +387,15 @@ test('过期事实不可查询；置顶、关键词检索与无模型降级', as
   await assert.rejects(store.get({ namespace: 'global', key: 'test.expired' }));
   const current = await store.write('test', { ...fact('test.pinned', '当前有效暗号 Blueberry'), pinned: true });
   const memory = writtenMemory(current);
-  assert((await store.core(globalScope)).some(row => row.id === memory.id));
-  assert(!(await store.core(globalScope)).some(row => row.key === 'test.expired'));
-  const found = await new Search(store, qdrant).search({ namespaces: ['global'], query: 'Blueberry' });
-  assert.equal(found.degraded, true); assert.equal(found.memories[0]?.key, 'test.pinned');
-  assert.equal((await new Search(store, qdrant).search({ namespaces: ['global'], query: 'Pineapple' })).memories.length, 0);
+  assert((await store.context(globalScope)).some(row => row.id === memory.id));
+  assert(!(await store.context(globalScope)).some(row => row.key === 'test.expired'));
+  const search = new Search(pool, qdrant);
+  for (const query of ['Blueberry', 'Bluberry', 'test.pinned']) {
+    const found = await search.search({ namespaces: ['global'], query });
+    assert.equal(found.degraded, true);
+    assert.equal(found.memories[0]?.id, memory.id);
+  }
+  assert.equal((await search.search({ namespaces: ['global'], query: 'Pineapple' })).memories.length, 0);
 });
 
 test('同 key 跨分区独立、显式范围和层级边界、类型与多标签过滤', async () => {
@@ -392,10 +411,11 @@ test('同 key 跨分区独立、显式范围和层级边界、类型与多标签
   assert.equal(home.type, 'decision');
   assert.notEqual(home.id, (await store.get({ namespace: 'global', key })).id);
   assert.equal((await request(`/v1/memories?key=${key}`)).status, 400);
-  assert.equal((await request('/v1/memories/core', reader)).status, 400);
-  const core = await (await request('/v1/memories/core?namespaces=global&namespaces=projects%2Fhomelab&include_descendants=false')).json();
-  assert.deepEqual(core.filter((m: any) => m.key === key).map((m: any) => m.namespace).sort(), ['global', 'projects/homelab']);
-  const search = new Search(store, qdrant);
+  assert.equal((await request('/v1/memories/context', reader)).status, 400);
+  assert.equal((await request('/v1/memories/core?namespaces=global', reader)).status, 404);
+  const context = await (await request('/v1/memories/context?namespaces=global&namespaces=projects%2Fhomelab&include_descendants=false')).json();
+  assert.deepEqual(context.filter((m: any) => m.key === key).map((m: any) => m.namespace).sort(), ['global', 'projects/homelab']);
+  const search = new Search(pool, qdrant);
   const exact = await search.search({ query: 'PartitionNeedle', namespaces: ['projects/homelab'] });
   assert.deepEqual(exact.memories.map(m => m.namespace), ['projects/homelab']);
   const subtree = await search.search({ query: 'PartitionNeedle', namespaces: ['projects/homelab'], include_descendants: true });
@@ -405,7 +425,7 @@ test('同 key 跨分区独立、显式范围和层级边界、类型与多标签
   assert.deepEqual(filtered.memories.map(m => m.id), [home.id]);
   const history = await store.history({ namespace: 'projects/homelab', key });
   assert.equal(history[0].snapshot.namespace, 'projects/homelab');
-  assert.equal((await request('/v1/memories/core?namespaces=global&include_descendants=wrong')).status, 400);
+  assert.equal((await request('/v1/memories/context?namespaces=global&include_descendants=wrong')).status, 400);
 });
 
 test('待核实冲突保留双方内容、来源与历史，并按版本解决', async () => {
@@ -436,7 +456,7 @@ test('设备标签支持多个计算机名、按版本更新和省略时保留�
   assert.equal((await (await request('/v1/memories/search', reader, { ...scope, query: input.content })).json()).memories[0].id, memory.id);
   assert.deepEqual((await store.list({ ...scope, device_tags: ['desk-a', 'absent'] })).memories, []);
   const query = `namespaces=${input.namespace}&device_tags=DESK-A&device_tags=Laptop-B`;
-  assert.equal((await (await request(`/v1/memories/core?${query}`)).json())[0].id, memory.id);
+  assert.equal((await (await request(`/v1/memories/context?${query}`)).json())[0].id, memory.id);
   assert.equal((await (await request(`/v1/status?${query}`)).json()).memories.active, 1);
   const update = { ...input, content: '合成更新', expected_version: 1, idempotency_key: randomUUID() };
   assert.deepEqual((await (await request('/v1/memories', writer, update)).json()).memory.device_tags, memory.device_tags);
@@ -492,13 +512,13 @@ test('原表升级保留正文、来源、版本和历史，旧索引重新登�
   }
 });
 test('权限、过期与撤销、来源校验、Host/Origin、大小及凭据拒绝', async () => {
-  assert.equal((await fetch(`${base}/v1/memories/core?namespaces=global`)).status, 401);
+  assert.equal((await fetch(`${base}/v1/memories/context?namespaces=global`)).status, 401);
   assert.equal((await request('/v1/memories', reader, fact())).status, 403);
   assert.equal((await request('/v1/tasks', reader)).status, 403);
   assert.equal((await request('/v1/tasks', admin)).status, 200);
-  assert.equal((await request('/v1/memories/core', reader, undefined, { Origin: 'https://attacker.invalid' })).status, 403);
+  assert.equal((await request('/v1/memories/context', reader, undefined, { Origin: 'https://attacker.invalid' })).status, 403);
   const invalidHost = await new Promise<number | undefined>((resolve, reject) => {
-    const req = httpRequest(`${base}/v1/memories/core?namespaces=global`, { headers: { Host: 'attacker.invalid', Authorization: `Bearer ${reader}` } }, res => { res.resume(); resolve(res.statusCode); });
+    const req = httpRequest(`${base}/v1/memories/context?namespaces=global`, { headers: { Host: 'attacker.invalid', Authorization: `Bearer ${reader}` } }, res => { res.resume(); resolve(res.statusCode); });
     req.on('error', reject); req.end();
   });
   assert.equal(invalidHost, 403);
@@ -506,10 +526,10 @@ test('权限、过期与撤销、来源校验、Host/Origin、大小及凭据拒
   assert.equal((await request('/v1/memories', writer, fact(randomUUID(), 'api_key=synthetic_credentials_for_rejection'))).status, 422);
   const expired = await createBearer(pool, { client_id: 'expired', scopes: ['memory:read'] });
   await pool.query("UPDATE client_tokens SET expires_at=now()-interval '1 second' WHERE id=$1", [expired.bearer.id]);
-  assert.equal((await request('/v1/memories/core', expired.token)).status, 401);
+  assert.equal((await request('/v1/memories/context', expired.token)).status, 401);
   const revoked = await createBearer(pool, { client_id: 'revoked', scopes: ['memory:read'] });
   await pool.query('UPDATE client_tokens SET revoked_at=now() WHERE id=$1', [revoked.bearer.id]);
-  assert.equal((await request('/v1/memories/core', revoked.token)).status, 401);
+  assert.equal((await request('/v1/memories/context', revoked.token)).status, 401);
 });
 test('发现有效分区与直属数量，分页完整浏览、精度和过滤一致', async () => {
   const parent = 'projects/browse-test';
@@ -520,7 +540,7 @@ test('发现有效分区与直属数量，分页完整浏览、精度和过滤�
     ids.push(memory.id); return memory.id;
   }
   try {
-    // 超过旧 core/search 的 50 条上限，固定为相同微秒时间验证 ID 次序和游标精度。
+    // 超过上下文和检索的 50 条上限，固定为相同微秒时间验证 ID 次序和游标精度。
     for (let i = 0; i < 105; i++) await add(parent, `detail.${i}`);
     await pool.query("UPDATE memories SET created_at='2026-01-01T00:00:00.123456Z' WHERE id=ANY($1::uuid[])", [ids]);
     const child = await add(`${parent}/child`, 'target', { tags: ['a', 'b'], type: 'decision' });
@@ -628,7 +648,7 @@ test('status 统计分区与有效期、版本索引和任务状态，REST 沿�
     await pool.query('INSERT INTO index_generations(name,model,dtype,dimensions) VALUES($1,$2,$3,$4)',
       [generation, embedder.model, embedder.dtype, embedder.dimensions]);
     await pool.query('INSERT INTO index_entries(generation,memory_id,version) VALUES($1,$2,1)', [generation, id]);
-    const service = new MemoryStatus(store, qdrant, embedder);
+    const service = new MemoryStatus(pool, qdrant, embedder);
     const indexed = await service.get({ namespaces: [parent] });
     assert.equal(indexed.index?.indexed, 1);
     assert.equal(indexed.index?.queued, result.index.queued);
@@ -738,20 +758,20 @@ test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模
   for (let i = 0; i < 60 && (await pool.query('SELECT 1 FROM index_jobs')).rowCount; i++) await indexer.tick();
   const generation = collectionName(embedder);
   assert.equal((await pool.query('SELECT name FROM index_generations WHERE active')).rows[0]?.name, generation);
-  const status = new MemoryStatus(store, qdrant, embedder);
+  const status = new MemoryStatus(pool, qdrant, embedder);
   assert.equal((await status.get({ namespaces: ['global'] })).status, 'ok');
   assert((await qdrant.search(generation, [1, 0, 0], 100, globalScope)).some(row => row.id === memory.id));
   let inferenceCalls = 0;
   const changedDimensions: Embedder = {
     ...embedder, dimensions: 4, embed: async () => { inferenceCalls++; return [1, 0, 0, 0]; },
   };
-  const mismatched = await new Search(store, qdrant, changedDimensions).search({ namespaces: ['global'], query: 'vector' });
+  const mismatched = await new Search(pool, qdrant, changedDimensions).search({ namespaces: ['global'], query: 'vector' });
   assert.equal(mismatched.degraded, true);
   assert.equal(inferenceCalls, 0);
   await store.write('test', { ...fact(input.key, 'vector 更新'), expected_version: 1 });
   const indexing = await status.get({ namespaces: ['global'] });
   assert.equal(indexing.status, 'degraded'); assert.equal(indexing.search_mode, 'hybrid');
-  const search = await new Search(store, qdrant, embedder).search({ namespaces: ['global'], query: '不存在的词语' });
+  const search = await new Search(pool, qdrant, embedder).search({ namespaces: ['global'], query: '不存在的词语' });
   assert(!search.memories.some(row => row.id === memory.id));
   const broken = new Qdrant({ qdrantUrl: 'http://127.0.0.1:1', qdrantKey: undefined });
   await assert.rejects(new Indexer(pool, broken, embedder).tick());
@@ -764,7 +784,7 @@ test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模
   await restarted.tick();
   const fresh = await qdrant.search(generation, [1, 0, 0], 100, globalScope);
   assert.equal(fresh.find(row => row.id === memory.id)?.payload.version, 2);
-  const fallback = await new Search(store, broken, embedder).search({ namespaces: ['global'], query: 'vector' });
+  const fallback = await new Search(pool, broken, embedder).search({ namespaces: ['global'], query: 'vector' });
   assert.equal(fallback.degraded, true); assert(fallback.memories.some(row => row.id === memory.id));
   const next = syntheticEmbedder('synthetic-test-only-next');
   const switching = new Indexer(pool, qdrant, next);
@@ -803,6 +823,17 @@ test('真实 Qdrant 索引、旧版本过滤、失败重试、重启恢复和模
   const freshJob = await pool.query('SELECT attempts,available_at<=now() AS ready FROM index_jobs WHERE memory_id=$1', [memory.id]);
   assert.deepEqual(freshJob.rows[0], { attempts: 0, ready: true });
   await recovered.tick();
+
+  // 集合在两次探测之间丢失，写入失败应立即触发重新检查。
+  await qdrant.request(`/collections/${generation}`, 'DELETE');
+  await store.write('test', { ...fact(input.key, '集合丢失后更新'), expected_version: 5 });
+  await assert.rejects(recovered.tick(), /qdrant_404/);
+  await recovered.tick();
+  assert.equal((await pool.query('SELECT active FROM index_generations WHERE name=$1', [generation])).rows[0].active, false);
+  await pool.query('UPDATE index_jobs SET available_at=now() WHERE memory_id=$1', [memory.id]);
+  for (let i = 0; i < 60 && (await pool.query('SELECT 1 FROM index_jobs')).rowCount; i++) await recovered.tick();
+  assert.equal((await pool.query('SELECT active FROM index_generations WHERE name=$1', [generation])).rows[0].active, true);
+  assert.equal((await qdrant.search(generation, [1, 0, 0], 100, globalScope)).find(row => row.id === memory.id)?.payload.version, 6);
 });
 test('新集合登记任务失败时整体回滚，下一轮仍会登记全部事实', async () => {
   const embedder = syntheticEmbedder('synthetic-test-only-registration');
@@ -857,7 +888,7 @@ test('已过期记忆的失败任务不阻止启用当前有效记忆的向量�
 
   await new Indexer(isolated, qdrant, embedder).tick();
 
-  const status = await new MemoryStatus(isolatedStore, qdrant, embedder).get(globalScope);
+  const status = await new MemoryStatus(isolated, qdrant, embedder).get(globalScope);
   assert.equal(status.search_mode, 'hybrid');
   assert.equal(status.index?.indexed, 1);
   assert.equal(status.index?.failed, 1);
@@ -926,7 +957,7 @@ test('向量在候选截断前过滤分区、子层级和全部标签，回查�
     await pool.query('UPDATE index_generations SET active=false');
     await pool.query(`INSERT INTO index_generations(name,model,dtype,dimensions,active) VALUES($1,$2,$3,3,true)
       ON CONFLICT(name) DO UPDATE SET active=true`, [name, embedder.model, embedder.dtype]);
-    const search = new Search(store, qdrant, embedder);
+    const search = new Search(pool, qdrant, embedder);
     const scope = { namespaces: ['projects/vector-filter/home'], include_descendants: true,
       tags: ['linux', 'unraid'], device_tags: ['desk-a', 'LAPTOP-B'], type: 'decision' };
     const hits = await search.search({ ...scope, query: 'nonlexical-needle-928104' });
@@ -1028,7 +1059,7 @@ test('OAuth 部署令牌、独立客户端、授权码与 PKCE、拒绝、刷新
       { client_id: 'synthetic-second', application_type: 'native', redirect_uris: ['http://127.0.0.1/callback'] },
     ]) };
   const provider = await createOAuth(pool, settings);
-  oauthServer.on('request', createApp({ cfg: settings, store, qdrant, provider }));
+  oauthServer.on('request', createApp({ cfg: settings, pool, qdrant, provider }));
   const jar = new Map<string, string>();
   async function http(path: string, body?: URLSearchParams) {
     const response = await fetch(new URL(path, origin), { redirect: 'manual', method: body ? 'POST' : 'GET',
@@ -1095,7 +1126,7 @@ test('OAuth 部署令牌、独立客户端、授权码与 PKCE、拒绝、刷新
     assert(tokens.refresh_token);
     assert.equal(tokens.token_type.toLowerCase(), 'bearer');
     assert(!tokens.id_token);
-    const call = await fetch(`${origin}/v1/memories/core?namespaces=global`, { headers: { Authorization: `Bearer ${tokens.access_token}` } }); assert.equal(call.status, 200);
+    const call = await fetch(`${origin}/v1/memories/context?namespaces=global`, { headers: { Authorization: `Bearer ${tokens.access_token}` } }); assert.equal(call.status, 200);
     const replay = await http('/oauth/token', params); assert.equal(replay.status, 400);
     const secondCode = await authorize(verifier, 'synthetic-second');
     const secondParams = new URLSearchParams({ ...Object.fromEntries(params), code: secondCode, client_id: 'synthetic-second' });
@@ -1112,11 +1143,11 @@ test('OAuth 部署令牌、独立客户端、授权码与 PKCE、拒绝、刷新
     assert(refreshed.access_token); assert(refreshed.refresh_token); assert.notEqual(refreshed.refresh_token, fresh.refresh_token);
     const unrelated = await http(metadata.revocation_endpoint, new URLSearchParams({ client_id: 'synthetic-second', token: refreshed.refresh_token }));
     assert.equal(unrelated.status, 200);
-    assert.equal((await fetch(`${origin}/v1/memories/core?namespaces=global`, { headers: { Authorization: `Bearer ${refreshed.access_token}` } })).status, 200);
+    assert.equal((await fetch(`${origin}/v1/memories/context?namespaces=global`, { headers: { Authorization: `Bearer ${refreshed.access_token}` } })).status, 200);
     const revoked = await http(metadata.revocation_endpoint, new URLSearchParams({ client_id: 'synthetic-chatgpt', token: refreshed.refresh_token, token_type_hint: 'refresh_token' }));
     assert.equal(revoked.status, 200);
-    assert.equal((await fetch(`${origin}/v1/memories/core?namespaces=global`, { headers: { Authorization: `Bearer ${refreshed.access_token}` } })).status, 401);
-    assert.equal((await fetch(`${origin}/v1/memories/core?namespaces=global`, { headers: { Authorization: `Bearer ${second.access_token}` } })).status, 200);
+    assert.equal((await fetch(`${origin}/v1/memories/context?namespaces=global`, { headers: { Authorization: `Bearer ${refreshed.access_token}` } })).status, 401);
+    assert.equal((await fetch(`${origin}/v1/memories/context?namespaces=global`, { headers: { Authorization: `Bearer ${second.access_token}` } })).status, 200);
   } finally {
     await new Promise<void>(resolve => { oauthServer.close(() => resolve()); oauthServer.closeAllConnections(); });
     await rm(directory, { recursive: true, force: true });

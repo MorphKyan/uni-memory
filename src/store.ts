@@ -17,10 +17,6 @@ type MutationResult =
   | { status: 'conflict'; memory: Memory }
   | { status: 'deleted'; id: string };
 export const visible = "deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())";
-export interface MemoryStatistics {
-  memories: { active: number; pinned: number; expired: number; last_updated_at: string | null };
-  index: { total: number; indexed: number; queued: number; failed: number; active_generation: string | null };
-}
 function selectSources(memoryId: 'm.id' | '$1') {
   return `SELECT client_id,reference,excerpt,
     to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
@@ -31,25 +27,7 @@ function selectMemory(input: unknown) {
   return id ? { where: 'm.id=$1', values: [id] } : { where: 'm.key=$1 AND m.namespace=$2', values: [key, namespace] };
 }
 export class Store {
-  constructor(public pool: Pool) {}
-  async statistics(data: MemoryScope, generation: string | null) {
-    // 同一 SQL 快照内统计；记忆范围由调用方指定，索引与任务反映整个实例。
-    return (await this.pool.query<MemoryStatistics>(`WITH scoped AS (
-      SELECT * FROM memories WHERE deleted_at IS NULL AND ${scopeFilter}
-    ), valid AS (SELECT id,version FROM memories WHERE ${visible})
-    SELECT (SELECT json_build_object(
-      'active',count(*) FILTER (WHERE expires_at IS NULL OR expires_at>now())::int,
-      'pinned',count(*) FILTER (WHERE (expires_at IS NULL OR expires_at>now()) AND pinned)::int,
-      'expired',count(*) FILTER (WHERE expires_at<=now())::int,
-      'last_updated_at',max(updated_at)) FROM scoped) AS memories,
-      (SELECT json_build_object('total',count(*)::int,
-        'indexed',count(*) FILTER (WHERE e.version=m.version)::int,
-        'queued',(SELECT count(*)::int FROM index_jobs WHERE NOT failed),
-        'failed',(SELECT count(*)::int FROM index_jobs WHERE failed),
-        'active_generation',(SELECT name FROM index_generations WHERE active))
-      FROM valid m LEFT JOIN index_entries e ON e.memory_id=m.id AND e.generation=$6) AS index`,
-    [...scopeValues(data), generation])).rows[0]!;
-  }
+  constructor(private pool: Pool) {}
   async namespaces(input: unknown) {
     const { parent } = namespacesSchema.parse(input);
     const result = await this.pool.query<{ namespace: string; count: number }>(`SELECT namespace, count(*)::int AS count
@@ -85,7 +63,7 @@ export class Store {
     if (!rows.length) throw new AppError(404, 'memory_not_found');
     return rows[0]!.version === null ? [] : rows;
   }
-  async core(input: unknown) {
+  async context(input: unknown) {
     const scope = scopeSchema.parse(input);
     return (await this.pool.query<Memory>(`SELECT * FROM memories WHERE pinned AND ${visible} AND ${scopeFilter}
       ORDER BY (key='overview') DESC, updated_at DESC, id LIMIT 50`, scopeValues(scope))).rows;

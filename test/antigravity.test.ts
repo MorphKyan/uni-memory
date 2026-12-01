@@ -91,6 +91,8 @@ test('Antigravity 原生插件打包符合规范并支持可选 mcp_config.json'
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   const run = (...extra: string[]) => execFileSync(process.execPath, [script, '--output', output, ...extra], { stdio: 'pipe' });
   try {
+    assert.throws(() => run('--mcp-url', 'https://memory.example.com/mcp', '--auth', 'none'));
+    await assert.rejects(access(output));
     run();
     assert.throws(() => run());
     const manifest = JSON.parse(await readFile(join(output, 'plugin.json'), 'utf8'));

@@ -9,7 +9,7 @@
 | `POST /v1/memories` | memory:write | memory_write |
 | `GET /v1/memories/history?id=UUID` 或 `?namespace=NS&key=KEY` | memory:read | memory_history |
 | `POST /v1/memories/delete` | memory:write | memory_delete |
-| `GET /v1/memories/core?namespaces=global` | memory:read | memory_context |
+| `GET /v1/memories/context?namespaces=global` | memory:read | memory_context |
 | `GET /v1/namespaces` 或 `?parent=projects` | memory:read | memory_namespaces |
 | `POST /v1/memories/list` | memory:read | memory_list |
 | `GET /v1/status?namespaces=global` | memory:read | memory_status |
@@ -70,7 +70,7 @@ REST 冲突状态码为 409，MCP 冲突是含 status=conflict 的业务结果�
 
 可传 `{ "parent": "projects" }`，只返回该分区自身及按路径边界匹配的子分区；`projects/home` 不包含 `projects/homelab`。按完整分区名升序返回，count 不累计子分区，包含 overview。分区从 PostgreSQL 当前有效事实汇总，不保留空分区或仅有过期、删除事实的分区，也不虚构没有直属事实的父分区。需要总览时再调用 memory_get。REST 使用 `GET /v1/namespaces?parent=projects`。
 
-`memory_list` 不需要搜索词，不受搜索排名及 core 的 50 条总上限限制；沿用 namespaces/include_descendants/tags/device_tags/type 过滤。namespaces 必填，默认每页 50 条，limit 为 1–100：
+`memory_list` 不需要搜索词，不受搜索排名及 memory_context 的 50 条总上限限制；沿用 namespaces/include_descendants/tags/device_tags/type 过滤。namespaces 必填，默认每页 50 条，limit 为 1–100：
 
 ```json
 {
@@ -105,9 +105,9 @@ REST 冲突状态码为 409，MCP 冲突是含 status=conflict 的业务结果�
 
 返回 `{memories,degraded,reason}`。关键词检索使用子串及 pg_trgm，和向量排名按 RRF 融合。SQL 与 Qdrant 均在候选截断前执行范围及属性过滤，返回前再回查权威数据库。无模型、模型加载中、推理超时或向量服务失败时返回关键词结果并标记降级。embedding 推理在模型最大上下文处截断，完整正文仍保留供关键词搜索。
 
-所有检索在返回前从 PostgreSQL 核对当前版本、删除状态及有效期；过期事实不能通过 memory_get/search/core 返回，但可显式通过 history 查看。核心记忆是最多 50 条置顶且有效的事实，不是自动生成摘要。
+所有检索在返回前从 PostgreSQL 核对当前版本、删除状态及有效期；过期事实不能通过 memory_get、memory_search 或 memory_context 返回，但可显式通过 history 查看。核心记忆是最多 50 条置顶且有效的事实，不是自动生成摘要。
 
-`memory_context` 接受同样的 namespaces/include_descendants/tags/device_tags/type 条件，不接受 query/limit。REST GET 示例：`/v1/memories/core?namespaces=global&namespaces=projects%2Fhomelab&include_descendants=true`，重复传递 tags 或 device_tags 参数可指定多个标签。GET 布尔参数仅接受 true/false。memory_get/history 使用 `{id}` 或 `{namespace,key}`，不接受含糊的单 key。
+`memory_context` 接受同样的 namespaces/include_descendants/tags/device_tags/type 条件，不接受 query/limit。REST GET 示例：`/v1/memories/context?namespaces=global&namespaces=projects%2Fhomelab&include_descendants=true`，重复传递 tags 或 device_tags 参数可指定多个标签。GET 布尔参数仅接受 true/false。memory_get/history 使用 `{id}` 或 `{namespace,key}`，不接受含糊的单 key。
 
 所有分区共用 PostgreSQL 和同一模型的 Qdrant 集合；payload 保存版本、namespace、祖先路径、tags、device_tags、type，不保存正文或来源。分区用于逻辑组织，不提供客户端权限隔离。
 
@@ -123,7 +123,7 @@ REST 冲突状态码为 409，MCP 冲突是含 status=conflict 的业务结果�
 {"namespaces":["global","projects/github_com/morphkyan/uni-memory"],"include_descendants":false}
 ```
 
-REST 使用 `GET /v1/status?namespaces=global&namespaces=projects%2Funi-memory&include_descendants=false`，参数转换与 core 相同，布尔值仅接受 true/false；重复传递 tags 或 device_tags 参数可指定多个标签。成功查询返回 HTTP 200，总体运行状况由响应的 status 表达，保留 `/healthz` 与 `/readyz` 原有语义。
+REST 使用 `GET /v1/status?namespaces=global&namespaces=projects%2Funi-memory&include_descendants=false`，参数转换与 `/v1/memories/context` 相同。布尔值仅接受 true/false，重复传递 tags 或 device_tags 参数可指定多个标签。成功查询返回 HTTP 200，总体运行状况由响应的 status 表达。
 
 | 字段 | 含义 |
 | --- | --- |
