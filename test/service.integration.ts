@@ -1059,6 +1059,7 @@ test('OAuth 管理台授权、独立客户端、授权码与 PKCE、拒绝、刷
   const adminSecret = await generateAdminSecret(password);
   await writeFile(adminSecretPath, JSON.stringify(adminSecret), { mode: 0o600 });
   const settings = { ...cfg, publicUrl: origin, resource: `${origin}/mcp`, allowedOrigins: [origin],
+    oauthRollingGrantClients: ['synthetic-chatgpt'],
     adminEnabled: true, adminUsername: 'synthetic', adminSecretPath, trustProxy: ['loopback'],
     cookieKey: randomBytes(32).toString('hex'), jwksPath,
     oauthClients: JSON.stringify([
@@ -1157,13 +1158,36 @@ test('OAuth 管理台授权、独立客户端、授权码与 PKCE、拒绝、刷
     const wrong = await http('/oauth/token', new URLSearchParams({ ...Object.fromEntries(params), code: wrongVerifierCode, code_verifier: randomBytes(48).toString('base64url') })); assert.equal(wrong.status, 400);
     const freshCode = await authorize(verifier);
     const fresh = await (await http('/oauth/token', new URLSearchParams({ ...Object.fromEntries(params), code: freshCode }))).json();
+    async function makeGrantNearlyExpire(accessToken: string) {
+      const grantId = (await provider.AccessToken.find(accessToken))?.grantId;
+      assert(grantId);
+      const { rows } = await pool.query<{ exp: number }>(`UPDATE oauth_state
+        SET expires_at=now()+interval '5 minutes',
+          payload=jsonb_set(payload,'{exp}',to_jsonb(floor(extract(epoch from now()))::bigint+300))
+        WHERE model='Grant' AND id=$1 RETURNING (payload->>'exp')::int AS exp`, [grantId]);
+      return { grantId, exp: rows[0]!.exp };
+    }
+    const rolling = await makeGrantNearlyExpire(fresh.access_token);
+    const fixed = await makeGrantNearlyExpire(second.access_token);
     const refreshed = await (await http('/oauth/token', new URLSearchParams({ grant_type: 'refresh_token', client_id: 'synthetic-chatgpt', refresh_token: fresh.refresh_token, resource: settings.resource }))).json();
     assert(refreshed.access_token); assert(refreshed.refresh_token); assert.notEqual(refreshed.refresh_token, fresh.refresh_token);
+    const rollingGrant = await provider.Grant.find(rolling.grantId);
+    assert(typeof rollingGrant?.exp === 'number' && rollingGrant.exp - rolling.exp > 13 * 86400);
+    const fixedRenewal = await http('/oauth/token', new URLSearchParams({ grant_type: 'refresh_token',
+      client_id: 'synthetic-second', refresh_token: second.refresh_token, resource: settings.resource }));
+    assert.equal(fixedRenewal.status, 200, await fixedRenewal.clone().text());
+    assert.equal((await provider.Grant.find(fixed.grantId))?.exp, fixed.exp);
     const unrelated = await http(metadata.revocation_endpoint, new URLSearchParams({ client_id: 'synthetic-second', token: refreshed.refresh_token }));
     assert.equal(unrelated.status, 200);
     assert.equal((await http('/v1/memories/context?namespaces=global', undefined, { Authorization: `Bearer ${refreshed.access_token}` })).status, 200);
     const revoked = await http(metadata.revocation_endpoint, new URLSearchParams({ client_id: 'synthetic-chatgpt', token: refreshed.refresh_token, token_type_hint: 'refresh_token' }));
     assert.equal(revoked.status, 200);
+    const afterRevoke = await http('/oauth/token', new URLSearchParams({ grant_type: 'refresh_token',
+      client_id: 'synthetic-chatgpt', refresh_token: refreshed.refresh_token, resource: settings.resource }));
+    assert.equal(afterRevoke.status, 400);
+    assert.equal((await afterRevoke.json()).error, 'invalid_grant');
+    assert.equal(await provider.Grant.find(rolling.grantId), undefined);
+
     assert.equal((await http('/v1/memories/context?namespaces=global', undefined, { Authorization: `Bearer ${refreshed.access_token}` })).status, 401);
     assert.equal((await http('/v1/memories/context?namespaces=global', undefined, { Authorization: `Bearer ${second.access_token}` })).status, 200);
   } finally {

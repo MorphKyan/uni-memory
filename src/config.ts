@@ -42,6 +42,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     jwksPath: env.OAUTH_JWKS_PATH ?? './.secrets/jwks.json',
     cookieKey: env.OAUTH_COOKIE_KEY,
     oauthClients: env.OAUTH_CLIENTS_JSON ?? '[]',
+    oauthRollingGrantClients: commaSeparated(env.OAUTH_ROLLING_GRANT_CLIENTS),
     organizeEnabled: env.EXTERNAL_ORGANIZE_ENABLED === 'true',
     llmBase: env.LLM_BASE_URL,
     llmModel: env.LLM_MODEL,

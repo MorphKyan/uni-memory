@@ -7,15 +7,37 @@ import { z } from 'zod';
 import type { Config } from './config.js';
 import { AppError } from './validation.js';
 
-function oauthAdapter(pool: Pool) {
+const grantWindow = 14 * 86400;
+
+function oauthAdapter(pool: Pool, rollingClients: ReadonlySet<string>) {
   return class Adapter {
     constructor(private model: string) {}
     async upsert(id: string, payload: Record<string, unknown>, expiresIn: number) {
-      await pool.query(`INSERT INTO oauth_state(model,id,payload,expires_at,grant_id,uid,user_code)
+      const insert = `INSERT INTO oauth_state(model,id,payload,expires_at,grant_id,uid,user_code)
         VALUES($1,$2,$3,CASE WHEN $4::integer IS NULL THEN NULL ELSE now()+$4*interval '1 second' END,$5,$6,$7)
         ON CONFLICT(model,id) DO UPDATE SET payload=EXCLUDED.payload,expires_at=EXCLUDED.expires_at,
-        grant_id=EXCLUDED.grant_id,uid=EXCLUDED.uid,user_code=EXCLUDED.user_code`,
-      [this.model, id, payload, expiresIn || null, payload.grantId, payload.uid, payload.userCode]);
+        grant_id=EXCLUDED.grant_id,uid=EXCLUDED.uid,user_code=EXCLUDED.user_code`;
+      const values = [this.model, id, payload, expiresIn || null, payload.grantId, payload.uid, payload.userCode];
+      if (this.model !== 'RefreshToken' || typeof payload.rotations !== 'number' || payload.rotations < 1
+        || typeof payload.clientId !== 'string' || !rollingClients.has(payload.clientId)) {
+        await pool.query(insert, values);
+        return;
+      }
+
+      // oidc-provider has validated the grant and consumed the previous refresh token.
+      // Extend only a live grant for this client, atomically with saving the replacement.
+      // Neither a missing (revoked) grant nor an expired grant can be recreated here.
+      const renewed = await pool.query(`WITH renewed_grant AS (
+          UPDATE oauth_state
+          SET expires_at=now()+$9::integer*interval '1 second',
+            payload=jsonb_set(payload,'{exp}',to_jsonb(floor(extract(epoch FROM now()))::bigint+$9::integer))
+          WHERE model='Grant' AND id=$5 AND payload->>'clientId'=$8 AND expires_at>now()
+          RETURNING id
+        )
+        INSERT INTO oauth_state(model,id,payload,expires_at,grant_id,uid,user_code)
+        SELECT $1,$2,$3::jsonb,now()+$4::integer*interval '1 second',$5,$6,$7 FROM renewed_grant`,
+      [...values, payload.clientId, grantWindow]);
+      if (!renewed.rowCount) throw new errors.InvalidGrant();
     }
     async find(id: string) { return this.lookup('id', id); }
     async findByUid(uid: string) { return this.lookup('uid', uid); }
@@ -53,6 +75,10 @@ export async function createOAuth(pool: Pool, cfg: Config) {
       }
     }
   }
+  const rollingClients = new Set(cfg.oauthRollingGrantClients);
+  if ([...rollingClients].some(id => !clients.some(client => client.client_id === id))) {
+    throw new Error('OAUTH_ROLLING_GRANT_CLIENTS 必须是已登记的 OAuth 客户端');
+  }
   const policy = interactionPolicy.base();
   // Existing grants must not bypass the current admin session and explicit consent.
   policy.get('consent')!.checks.add(new interactionPolicy.Check(
@@ -60,7 +86,7 @@ export async function createOAuth(pool: Pool, cfg: Config) {
     ctx => !ctx.oidc.result?.consent,
   ));
   const provider = new Provider(`${cfg.publicUrl}/oauth`, {
-    adapter: oauthAdapter(pool),
+    adapter: oauthAdapter(pool, rollingClients),
     jwks: JSON.parse(await readFile(cfg.jwksPath, 'utf8')),
     // Use a separate cookie signing key in admin mode; existing client tokens remain independent.
     cookies: { keys: [createHmac('sha256', cfg.cookieKey).update('uni-memory-admin-oauth-v1').digest('hex')], long: { sameSite: 'lax' }, short: { sameSite: 'lax' } },
@@ -87,7 +113,7 @@ export async function createOAuth(pool: Pool, cfg: Config) {
       },
     },
     interactions: { policy, url: (_ctx, interaction) => `/admin/oauth/${interaction.uid}` },
-    ttl: { AccessToken: 3600, IdToken: 3600, AuthorizationCode: 120, RefreshToken: 14 * 86400, Session: 86400, Interaction: 600, Grant: 14 * 86400 },
+    ttl: { AccessToken: 3600, IdToken: 3600, AuthorizationCode: 120, RefreshToken: grantWindow, Session: 86400, Interaction: 600, Grant: grantWindow },
     rotateRefreshToken: true,
     findAccount: async (_ctx, id) => id === 'owner' ? { accountId: 'owner', claims: async () => ({ sub: 'owner' }) } : undefined,
   });
