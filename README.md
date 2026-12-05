@@ -11,7 +11,7 @@ npm run init
 docker compose up -d --build
 ```
 
-运维可使用部署侧 CLI、REST API 或可选的 [Web 管理台](docs/admin-ui.md)。OAuth 授权页使用部署环境里的 `DEPLOYMENT_TOKEN`，由初始化生成。客户端持有各自的 Bearer 令牌。[部署、升级与凭据管理](docs/operations.md)
+运维可使用部署侧 CLI、REST API 或可选的 [Web 管理台](docs/admin-ui.md)。OAuth 授权需要启用 HTTPS Web 管理台，并复用管理台会话。客户端持有各自的 Bearer 令牌。[部署、升级与凭据管理](docs/operations.md)
 
 日记页面位于 `/journal/`，使用具有 `memory:read` 权限的令牌。默认显示今天，可以按天查看或搜索事件，并在日期与跨天事件之间跳转。客户端通过日记 REST 或 MCP 接口读写活动记录。[日记接口](docs/api.md#日记)
 

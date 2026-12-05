@@ -75,7 +75,7 @@ export function createApp({ cfg, pool, qdrant, provider, embedder }: Services) {
     next();
   });
   app.use(rateLimit(120));
-  app.post('/interaction/:uid', rateLimit(10));
+  app.post('/admin/oauth/:uid/decision', rateLimit(10));
   app.use(['/oauth/auth', '/oauth/token'], rateLimit(30));
   app.get('/healthz', (_req, res) => { res.json({ status: 'ok' }); });
   app.get('/readyz', async (_req, res) => {
@@ -87,12 +87,12 @@ export function createApp({ cfg, pool, qdrant, provider, embedder }: Services) {
     app.get(['/.well-known/oauth-protected-resource', metadataPath], (_req, res) => {
       res.json({ resource: cfg.resource, authorization_servers: [`${cfg.publicUrl}/oauth`], scopes_supported: ['memory:read', 'memory:write'], bearer_methods_supported: ['header'] });
     });
-    mountOAuth(app, provider, cfg);
+    mountOAuth(app, provider);
   }
   app.use(['/v1', '/mcp'], authentication(pool, cfg.resource, provider, metadataUrl), express.json({ limit: '32kb' }));
   const memoryRoutes = createMemoryRouter(pool, store, search, status, journal);
   app.use('/v1', memoryRoutes);
-  if (cfg.adminEnabled) app.use('/admin', adminRouter(cfg, pool, memoryRoutes));
+  if (cfg.adminEnabled) app.use('/admin', adminRouter(cfg, pool, memoryRoutes, provider));
   const journalWeb = express.Router();
   journalWeb.use((_req, res, next) => {
     res.setHeader('Content-Security-Policy',

@@ -27,7 +27,7 @@ test('初始化复用模板，并发执行只生成一组凭据，保留已有�
   const configuration = parseEnv(env);
   const defaults = parseEnv(await readFile(new URL('../../.env.example', import.meta.url), 'utf8'));
   for (const [key, value] of Object.entries(defaults)) assert.equal(configuration[key], value);
-  for (const key of ['POSTGRES_PASSWORD', 'QDRANT_API_KEY', 'OAUTH_COOKIE_KEY', 'DEPLOYMENT_TOKEN']) {
+  for (const key of ['POSTGRES_PASSWORD', 'QDRANT_API_KEY', 'OAUTH_COOKIE_KEY']) {
     assert((configuration[key]?.length ?? 0) >= 32, key);
   }
   assert.equal(JSON.parse(jwks).keys[0].kty, 'RSA');

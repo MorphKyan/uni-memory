@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -13,6 +13,7 @@ import { createApp } from '../src/app.js';
 import { config } from '../src/config.js';
 import { createPool } from '../src/db.js';
 import { migrate } from '../src/migrations.js';
+import { createOAuth } from '../src/oauth.js';
 import { Qdrant } from '../src/qdrant.js';
 
 test('管理台强制 HTTPS、独立双因素会话、登录限流和审计', async t => {
@@ -127,4 +128,122 @@ test('管理台强制 HTTPS、独立双因素会话、登录限流和审计', as
   assert(audit.includes('/admin/api/bearers/:id/revoke') && audit.includes('/admin/api/oauth-grants/:id/revoke'));
   assert(audit.includes(clientId));
   for (const value of [password, secret.totp_secret, original.token, rotated.token, csrf]) assert(!audit.includes(value));
+});
+
+test('OAuth 复用管理台登录，且已授权的客户端也须确认', async t => {
+  const connection = process.env.DATABASE_URL;
+  assert(connection && new URL(connection).pathname === '/uni_memory_test', '仅使用专用测试数据库');
+  const pool = createPool(connection);
+  t.after(() => pool.end());
+  await migrate(pool);
+  const directory = await mkdtemp(join(tmpdir(), 'uni-memory-oauth-admin-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const password = randomUUID();
+  const secret = await generateAdminSecret(password);
+  const adminSecret = join(directory, 'admin.json');
+  await writeFile(adminSecret, JSON.stringify(secret), { mode: 0o600 });
+  const jwks = join(directory, 'jwks.json');
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  await writeFile(jwks, JSON.stringify({ keys: [{ ...privateKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256', use: 'sig' }] }));
+
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const address = server.address();
+  assert(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+  const origin = base.replace('http:', 'https:');
+  const callback = 'https://oauth-client.example/callback';
+  const clientId = 'synthetic-admin-' + randomUUID();
+  const cfg = config({ PUBLIC_URL: origin, TRUST_PROXY: 'loopback', ADMIN_ENABLED: 'true', OAUTH_ENABLED: 'true',
+    ADMIN_USERNAME: 'synthetic', ADMIN_SECRET_FILE: adminSecret, OAUTH_JWKS_PATH: jwks,
+    OAUTH_COOKIE_KEY: randomBytes(32).toString('hex'),
+    OAUTH_CLIENTS_JSON: JSON.stringify([{ client_id: clientId, redirect_uris: [callback] }]) });
+  const provider = await createOAuth(pool, cfg);
+  server.on('request', createApp({ cfg, pool, provider, qdrant: new Qdrant(cfg) }));
+
+  const jar = new Map<string, { name: string; value: string; path: string }>();
+  let csrf = '';
+  async function http(route: string, body?: object | URLSearchParams, headers: Record<string, string> = {}) {
+    const target = new URL(route, origin);
+    assert.equal(target.origin, origin, '不在测试中访问客户端回调');
+    const cookies = [...jar.values()].filter(({ path }) => target.pathname === path
+      || target.pathname.startsWith(path.endsWith('/') ? path : path + '/'));
+    const form = body instanceof URLSearchParams;
+    const response = await fetch(base + target.pathname + target.search, { redirect: 'manual', method: body ? 'POST' : 'GET',
+      headers: { 'x-forwarded-proto': 'https', 'x-forwarded-for': '192.0.2.57', 'x-uni-memory-admin': '1',
+        Cookie: cookies.map(({ name, value }) => `${name}=${value}`).join('; '),
+        ...(body && { Origin: origin, 'x-csrf-token': csrf, 'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json' }),
+        ...headers,
+      }, body: body === undefined ? undefined : form ? body : JSON.stringify(body) });
+    for (const cookie of response.headers.getSetCookie()) {
+      const pair = cookie.split(';', 1)[0]!;
+      const eq = pair.indexOf('=');
+      const path = /;\s*path=([^;]+)/i.exec(cookie)?.[1] ?? '/';
+      const name = pair.slice(0, eq);
+      const value = pair.slice(eq + 1);
+      if (value) jar.set(path + ':' + name, { name, value, path });
+      else jar.delete(path + ':' + name);
+    }
+    return response;
+  }
+  const codeVerifier = randomBytes(32).toString('base64url');
+  const query = new URLSearchParams({ client_id: clientId, redirect_uri: callback, response_type: 'code',
+    scope: 'openid memory:read', state: 'synthetic-admin-state', resource: cfg.resource,
+    code_challenge: createHash('sha256').update(codeVerifier).digest('base64url'), code_challenge_method: 'S256' });
+  async function location(response: Response) {
+    assert.equal(response.status, 303, await response.text());
+    const next = response.headers.get('location');
+    assert(next);
+    return next;
+  }
+  const route = await location(await http('/oauth/auth?' + query));
+  assert.match(route, /^\/admin\/oauth\/[\w-]+$/);
+  assert.equal((await http('/admin/oauth/unbound')).status, 400);
+  const html = await (await http(route)).text();
+  assert.match(html, /\/admin\/assets\//);
+  assert.equal((await http('/interaction/unbound')).status, 404);
+  assert.deepEqual(await (await http('/admin/api/session')).json(), { username: null });
+  assert.equal((await http(route + '/decision')).status, 401);
+  assert.equal((await http(route + '/decision', { decision: 'continue' })).status, 401);
+
+  const code = new TOTP({ secret: Secret.fromBase32(secret.totp_secret) }).generate();
+  const login = await http('/admin/api/login', { username: 'synthetic', password, code });
+  assert.equal(login.status, 200);
+  ({ csrf } = await login.json() as { csrf: string });
+  const decisionPath = route + '/decision';
+  assert.deepEqual(await (await http(decisionPath)).json(), { phase: 'login', clientId, scopes: ['openid', 'memory:read'] });
+  assert.equal((await http(decisionPath, { decision: 'allow' })).status, 400);
+  assert.equal((await http(decisionPath, { decision: 'continue' }, { 'x-csrf-token': 'wrong' })).status, 403);
+  assert.equal((await http(decisionPath, { decision: 'continue' }, { Origin: 'https://external.example' })).status, 403);
+  const resume = await http(decisionPath, { decision: 'continue' });
+  assert.equal(resume.status, 200, await resume.clone().text());
+  const consent = await location(await http((await resume.json()).next));
+  assert.equal((await http(decisionPath)).status, 400);
+  assert.deepEqual(await (await http(consent + '/decision')).json(), { phase: 'consent', clientId, scopes: ['openid', 'memory:read'] });
+  const decision = await http(consent + '/decision', { decision: 'allow' });
+  assert.equal(decision.status, 200, await decision.clone().text());
+  assert.equal((await http(consent + '/decision', { decision: 'allow' })).status, 400);
+  const authorized = new URL(await location(await http((await decision.json()).next)));
+  assert.equal(authorized.origin + authorized.pathname, callback);
+  assert.equal(authorized.searchParams.get('state'), 'synthetic-admin-state');
+  const authorizationCode = authorized.searchParams.get('code');
+  assert(authorizationCode);
+  const token = await http('/oauth/token', new URLSearchParams({ grant_type: 'authorization_code', code: authorizationCode,
+    code_verifier: codeVerifier, client_id: clientId, redirect_uri: callback, resource: cfg.resource }));
+  assert.equal(token.status, 200, await token.clone().text());
+  assert((await token.json()).access_token);
+
+  const again = await location(await http('/oauth/auth?' + query));
+  assert.equal((await (await http(again + '/decision')).json()).phase, 'consent');
+  const denied = await http(again + '/decision', { decision: 'deny' });
+  assert.equal(denied.status, 200, await denied.clone().text());
+  const rejected = new URL(await location(await http((await denied.json()).next)));
+  assert.equal(rejected.searchParams.get('error'), 'access_denied');
+  assert.equal(rejected.searchParams.get('code'), null);
+
+  assert.equal((await http('/admin/api/logout', {})).status, 204);
+  const loggedOut = await location(await http('/oauth/auth?' + query));
+  assert.equal((await http(loggedOut + '/decision')).status, 401);
+  assert.equal((await http(loggedOut + '/decision', { decision: 'allow' })).status, 401);
 });

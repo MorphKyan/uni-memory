@@ -1,5 +1,7 @@
 import express, { type Response, type Router } from 'express';
 import { fileURLToPath } from 'node:url';
+import type Provider from 'oidc-provider';
+import { mountAdminOAuth } from './oauth.js';
 import type { Pool } from 'pg';
 import type { Config } from './config.js';
 import { loadAdminCredentials } from './admin-credentials.js';
@@ -16,7 +18,7 @@ async function sendBearer(res: Response, work: ReturnType<typeof changeBearer>, 
   res.status(status).json(result);
 }
 
-export function adminRouter(cfg: Config, pool: Pool, memories: Router) {
+export function adminRouter(cfg: Config, pool: Pool, memories: Router, provider?: Provider) {
   if (!cfg.publicUrl.startsWith('https://')) throw new Error('管理台需要 HTTPS PUBLIC_URL');
   const credentials = loadAdminCredentials(cfg.adminUsername, cfg.adminSecretPath);
   const sessions = adminSessions(pool, credentials, cfg.publicUrl);
@@ -55,6 +57,7 @@ export function adminRouter(cfg: Config, pool: Pool, memories: Router) {
 
   router.use('/assets', express.static(assets, { index: false, redirect: false, immutable: true, maxAge: '1y',
     setHeaders: res => res.removeHeader('Cache-Control') }));
+  if (provider) mountAdminOAuth(router, provider, cfg, sessions, (_req, res) => { res.sendFile(entry); });
   router.get(['/', '/memories', '/clients', '/status', '/audit'], (_req, res) => { res.sendFile(entry); });
   return router;
 }

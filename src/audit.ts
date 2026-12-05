@@ -135,17 +135,18 @@ export function auditRequests(pool: Pool): RequestHandler {
   }
   return (req, res, next) => {
     const path = req.path.replace(/\/$/, '').toLowerCase() || '/';
-    if (/^\/journal(?:\/|$)/.test(path) || /^\/admin(?:\/(?!api(?:\/|$)).*)?$/.test(path)
-      || path === '/admin/api/session' || path === '/admin/api/audit') {
+    const adminOAuth = /^\/admin\/oauth\/[^/]+\/decision$/.test(path);
+    if (!adminOAuth && (/^\/journal(?:\/|$)/.test(path) || /^\/admin(?:\/(?!api(?:\/|$)).*)?$/.test(path)
+      || path === '/admin/api/session' || path === '/admin/api/audit')) {
       next();
       return;
     }
     const channel = /^\/v1(?:\/|$)/.test(path) ? 'rest' : /^\/mcp(?:\/|$)/.test(path) ? 'mcp'
-      : /^\/(?:oauth|interaction|\.well-known)(?:\/|$)/.test(path) ? 'oauth'
-        : /^\/admin\/api(?:\/|$)/.test(path) ? 'admin' : 'other';
+      : /^\/(?:oauth|\.well-known)(?:\/|$)/.test(path) ? 'oauth'
+        : (adminOAuth || /^\/admin\/api(?:\/|$)/.test(path)) ? 'admin' : 'other';
     const bearerAction = /^\/admin\/api\/bearers\/[^/]+\/(edit|rotate|revoke)$/.exec(path)?.[1];
     const route = routes.has(path) ? path
-      : /^\/interaction\/[^/]+$/.test(path) ? '/interaction/:uid'
+      : adminOAuth ? '/admin/oauth/:uid/decision'
         : bearerAction ? `/admin/api/bearers/:id/${bearerAction}`
           : /^\/admin\/api\/oauth-grants\/[^/]+\/revoke$/.test(path) ? '/admin/api/oauth-grants/:id/revoke'
             : channel === 'admin' && routes.has(path.replace('/admin/api', '/v1')) ? path : '(unmatched)';

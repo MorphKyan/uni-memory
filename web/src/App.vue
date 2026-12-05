@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { useRoute } from 'vue-router';
 import { onMounted, onUnmounted, ref } from 'vue';
 import { Activity, ArrowRight, Database, History, KeyRound, Layers3, LogOut } from '@lucide/vue';
 import Button from './components/Button.vue';
 import { api, ApiError, errorText, session } from './api';
 
+const route = useRoute();
 const loading = ref(true);
 const sessionError = ref('');
 const form = ref({ username: '', password: '', code: '' });
@@ -76,6 +78,7 @@ async function logout() {
       </div>
       <div class="rounded-xl border border-border bg-background px-6 py-7 sm:px-8">
         <h1 class="text-2xl font-semibold tracking-tight">登录管理台</h1>
+        <p v-if="route.name === 'oauth'" class="mt-2 text-sm text-muted-foreground">登录后可查看客户端请求的权限，再决定是否授权。</p>
         <form class="mt-6 grid gap-4" @submit.prevent="login">
           <label class="form-label">用户名<input class="field" v-model="form.username" autocomplete="username" maxlength="80" required /></label>
           <label class="form-label">密码<input class="field" v-model="form.password" type="password" autocomplete="current-password" maxlength="1024" required /></label>
@@ -92,6 +95,7 @@ async function logout() {
       </div>
     </div>
   </main>
+  <RouterView v-else-if="route.name === 'oauth'" :key="route.path" />
   <div v-else class="admin-layout">
     <aside class="side-nav">
       <RouterLink to="/memories" class="brand-link">

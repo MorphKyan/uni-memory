@@ -1,13 +1,11 @@
 import { readFile } from 'node:fs/promises';
-import { createHmac, hash, randomBytes, timingSafeEqual } from 'node:crypto';
-import Provider, { errors } from 'oidc-provider';
+import { createHmac } from 'node:crypto';
+import Provider, { errors, interactionPolicy } from 'oidc-provider';
 import type { Pool } from 'pg';
 import express, { type Express } from 'express';
 import { z } from 'zod';
 import type { Config } from './config.js';
 import { AppError } from './validation.js';
-
-const deploymentTokenPattern = /^[A-Za-z0-9_-]{32,256}$/;
 
 function oauthAdapter(pool: Pool) {
   return class Adapter {
@@ -35,8 +33,8 @@ function oauthAdapter(pool: Pool) {
   };
 }
 export async function createOAuth(pool: Pool, cfg: Config) {
-  if (!cfg.deploymentToken || !deploymentTokenPattern.test(cfg.deploymentToken)) {
-    throw new Error('OAuth 需要 32–256 字符的 DEPLOYMENT_TOKEN，仅允许字母、数字、下划线和连字符');
+  if (!cfg.adminEnabled || !cfg.publicUrl.startsWith('https:')) {
+    throw new Error('OAuth 需要启用 Web 管理台（ADMIN_ENABLED=true），并配置 HTTPS PUBLIC_URL');
   }
   if (!cfg.cookieKey || cfg.cookieKey.length < 32) throw new Error('OAuth 缺少有效的 OAUTH_COOKIE_KEY');
   const clients = z.array(z.object({
@@ -55,11 +53,17 @@ export async function createOAuth(pool: Pool, cfg: Config) {
       }
     }
   }
+  const policy = interactionPolicy.base();
+  // Existing grants must not bypass the current admin session and explicit consent.
+  policy.get('consent')!.checks.add(new interactionPolicy.Check(
+    'explicit_admin_consent', 'The administrator must approve this request', 'consent_required',
+    ctx => !ctx.oidc.result?.consent,
+  ));
   const provider = new Provider(`${cfg.publicUrl}/oauth`, {
     adapter: oauthAdapter(pool),
     jwks: JSON.parse(await readFile(cfg.jwksPath, 'utf8')),
-    // 更换部署令牌时失效的是浏览器会话，已发出的客户端令牌按原授权管理。
-    cookies: { keys: [createHmac('sha256', cfg.cookieKey).update(cfg.deploymentToken).digest('hex')], long: { sameSite: 'lax' }, short: { sameSite: 'lax' } },
+    // Use a separate cookie signing key in admin mode; existing client tokens remain independent.
+    cookies: { keys: [createHmac('sha256', cfg.cookieKey).update('uni-memory-admin-oauth-v1').digest('hex')], long: { sameSite: 'lax' }, short: { sameSite: 'lax' } },
     clients: clients.map(client => ({ ...client, grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] })),
     scopes: ['openid', 'offline_access', 'memory:read', 'memory:write'],
     claims: { openid: ['sub'] },
@@ -82,7 +86,7 @@ export async function createOAuth(pool: Pool, cfg: Config) {
         },
       },
     },
-    interactions: { url: (_ctx, interaction) => `/interaction/${interaction.uid}` },
+    interactions: { policy, url: (_ctx, interaction) => `/admin/oauth/${interaction.uid}` },
     ttl: { AccessToken: 3600, IdToken: 3600, AuthorizationCode: 120, RefreshToken: 14 * 86400, Session: 86400, Interaction: 600, Grant: 14 * 86400 },
     rotateRefreshToken: true,
     findAccount: async (_ctx, id) => id === 'owner' ? { accountId: 'owner', claims: async () => ({ sub: 'owner' }) } : undefined,
@@ -90,69 +94,73 @@ export async function createOAuth(pool: Pool, cfg: Config) {
   provider.proxy = cfg.trustProxy.length > 0;
   return provider;
 }
-const escapeHtml = (input: unknown) => String(input).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-export function mountOAuth(app: Express, provider: Provider, cfg: Config) {
-  const tokenDigest = cfg.deploymentToken && hash('sha256', cfg.deploymentToken, 'buffer');
-  app.use(['/oauth', '/interaction'], (req, _res, next) => {
-    if (cfg.publicUrl.startsWith('https:') && !req.secure) throw new AppError(403, 'https_required');
-    next();
-  });
-  async function interactionDetails(req: express.Request, res: express.Response) {
-    try { return await provider.interactionDetails(req, res); }
-    catch (error) {
-      if (error instanceof errors.SessionNotFound) throw new AppError(400, 'interaction_expired');
-      throw error;
+type Interaction = Awaited<ReturnType<Provider['interactionDetails']>>;
+async function interactionDetails(provider: Provider, req: express.Request, res: express.Response) {
+  try {
+    const details = await provider.interactionDetails(req, res);
+    if (details.uid !== req.params.uid) throw new AppError(400, 'interaction_expired');
+    return details;
+  } catch (error) {
+    if (error instanceof errors.SessionNotFound) throw new AppError(400, 'interaction_expired');
+    throw error;
+  }
+}
+
+async function grantConsent(provider: Provider, cfg: Config, details: Interaction) {
+  if (details.prompt.name !== 'consent' || details.session?.accountId !== 'owner') {
+    throw new AppError(400, 'unsupported_interaction');
+  }
+  const grant = details.grantId ? await provider.Grant.find(details.grantId) : new provider.Grant({ accountId: 'owner', clientId: String(details.params.client_id) });
+  if (!grant) throw new AppError(400, 'invalid_grant');
+  const info = details.prompt.details;
+  if (info.missingOIDCScope) grant.addOIDCScope((info.missingOIDCScope as string[]).join(' '));
+  if (info.missingOIDCClaims) grant.addOIDCClaims(info.missingOIDCClaims as string[]);
+  if (info.missingResourceScopes) {
+    for (const [resource, scopes] of Object.entries(info.missingResourceScopes as Record<string, string[]>)) {
+      if (resource !== cfg.resource) throw new AppError(400, 'invalid_resource');
+      grant.addResourceScope(resource, scopes.join(' '));
     }
   }
-  app.get('/interaction/:uid', async (req, res) => {
-    const details = await interactionDetails(req, res);
-    const csrf = randomBytes(32).toString('hex');
-    res.cookie('um_csrf', csrf, { httpOnly: true, secure: cfg.publicUrl.startsWith('https:'), sameSite: 'strict', path: `/interaction/${details.uid}`, maxAge: 600000 });
-    res.setHeader('Cache-Control', 'no-store');
-    // no-referrer 会使浏览器表单 POST 的 Origin 变为 null，导致来源校验拒绝登录。
-    res.setHeader('Referrer-Policy', 'same-origin');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
-    res.send(`<!doctype html><html lang="zh"><meta charset="utf-8"><title>uni-memory 授权</title><h1>uni-memory</h1>
-      <p>客户端：${escapeHtml(details.params.client_id)}</p><p>权限：${escapeHtml(details.params.scope)}</p>
-      <form method="post" action="/interaction/${escapeHtml(details.uid)}"><input type="hidden" name="csrf" value="${csrf}">
-      ${details.prompt.name === 'login'
-        ? '<label>部署令牌 <input type="password" name="deployment_token" maxlength="256" required autocomplete="off"></label><button type="submit">继续</button><button type="submit" name="decision" value="deny" formnovalidate>拒绝</button>'
-        : '<p>允许此客户端访问以上记忆权限？</p><button type="submit" name="decision" value="allow">允许</button><button type="submit" name="decision" value="deny">拒绝</button>'}
-      </form></html>`);
+  return { consent: { grantId: await grant.save() } };
+}
+
+const decisionInput = z.object({ decision: z.enum(['continue', 'allow', 'deny']) }).strict();
+export function mountAdminOAuth(router: express.Router, provider: Provider, cfg: Config, sessions: {
+  browser: express.RequestHandler; authorize: express.RequestHandler;
+}, serveAdmin: express.RequestHandler) {
+  router.get('/oauth/:uid', async (req, res, next) => {
+    await interactionDetails(provider, req, res);
+    next();
+  }, serveAdmin);
+  const path = '/oauth/:uid/decision';
+  router.get(path, sessions.browser, sessions.authorize, async (req, res) => {
+    const details = await interactionDetails(provider, req, res);
+    const phase = details.prompt.name;
+    if (phase !== 'login' && phase !== 'consent') throw new AppError(400, 'unsupported_interaction');
+    res.json({ phase, clientId: details.params.client_id, scopes: String(details.params.scope ?? '').split(/\s+/).filter(Boolean) });
   });
-  app.post('/interaction/:uid', express.urlencoded({ extended: false, limit: '4kb' }), async (req, res) => {
-    if (req.headers.origin !== cfg.publicUrl) throw new AppError(403, 'invalid_origin');
-    const cookie = /(?:^|;\s*)um_csrf=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1];
-    const submitted = req.body?.csrf;
-    if (!cookie || typeof submitted !== 'string' || !/^[a-f0-9]{64}$/.test(submitted)
-      || !timingSafeEqual(Buffer.from(cookie), Buffer.from(submitted))) throw new AppError(403, 'invalid_csrf');
-    const details = await interactionDetails(req, res);
-    if (req.body.decision === 'deny') {
-      await provider.interactionFinished(req, res, { error: 'access_denied' }, { mergeWithLastSubmission: false });
-      return;
+  router.post(path, sessions.browser, sessions.authorize, express.json({ limit: '1kb' }), async (req, res) => {
+    const { decision } = decisionInput.parse(req.body);
+    const details = await interactionDetails(provider, req, res);
+    if (details.result) throw new AppError(400, 'interaction_expired');
+    const returnTo = new URL(details.returnTo);
+    if (returnTo.origin !== cfg.publicUrl || !returnTo.pathname.startsWith('/oauth/')) {
+      throw new AppError(400, 'invalid_interaction');
     }
-    if (details.prompt.name === 'login') {
-      const token = req.body.deployment_token;
-      if (!tokenDigest || typeof token !== 'string' || !deploymentTokenPattern.test(token)
-        || !timingSafeEqual(hash('sha256', token, 'buffer'), tokenDigest)) {
-        throw new AppError(401, 'invalid_login');
-      }
-      await provider.interactionFinished(req, res, { login: { accountId: 'owner' } }, { mergeWithLastSubmission: false });
-    } else if (details.prompt.name === 'consent' && details.session?.accountId === 'owner') {
-      if (req.body.decision !== 'allow') throw new AppError(400, 'invalid_consent');
-      const grant = details.grantId ? await provider.Grant.find(details.grantId) : new provider.Grant({ accountId: 'owner', clientId: String(details.params.client_id) });
-      if (!grant) throw new AppError(400, 'invalid_grant');
-      const info = details.prompt.details;
-      if (info.missingOIDCScope) grant.addOIDCScope((info.missingOIDCScope as string[]).join(' '));
-      if (info.missingOIDCClaims) grant.addOIDCClaims(info.missingOIDCClaims as string[]);
-      if (info.missingResourceScopes) {
-        for (const [resource, scopes] of Object.entries(info.missingResourceScopes as Record<string, string[]>)) {
-          if (resource !== cfg.resource) throw new AppError(400, 'invalid_resource');
-          grant.addResourceScope(resource, scopes.join(' '));
-        }
-      }
-      await provider.interactionFinished(req, res, { consent: { grantId: await grant.save() } }, { mergeWithLastSubmission: true });
-    } else throw new AppError(400, 'unsupported_interaction');
+    const result = decision === 'deny' ? { error: 'access_denied' }
+      : decision === 'allow' ? await grantConsent(provider, cfg, details)
+        : details.prompt.name === 'login' ? { login: { accountId: 'owner' } }
+          : undefined;
+    if (!result) throw new AppError(400, 'unsupported_interaction');
+    await provider.interactionResult(req, res, result, { mergeWithLastSubmission: decision === 'allow' });
+    res.json({ next: returnTo.pathname + returnTo.search });
+  });
+}
+
+export function mountOAuth(app: Express, provider: Provider) {
+  app.use('/oauth', (req, _res, next) => {
+    if (!req.secure) throw new AppError(403, 'https_required');
+    next();
   });
   const callback = provider.callback();
   app.use('/oauth', callback);

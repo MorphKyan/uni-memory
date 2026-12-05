@@ -39,7 +39,6 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
     modelDtype: env.EMBEDDING_DTYPE || undefined,
     modelCache: env.MODEL_CACHE ?? './.cache/models',
     oauthEnabled,
-    deploymentToken: env.DEPLOYMENT_TOKEN || undefined,
     jwksPath: env.OAUTH_JWKS_PATH ?? './.secrets/jwks.json',
     cookieKey: env.OAUTH_COOKIE_KEY,
     oauthClients: env.OAUTH_CLIENTS_JSON ?? '[]',

@@ -12,11 +12,11 @@ Docker Compose 运行应用、PostgreSQL 和 Qdrant。初始化生成 `.env` 和
 
 日记通过同一 HTTPS 域名的 `/journal/` 访问。按路径转发时，将 `/journal/` 和 `/v1/journal/` 一并转发到应用，日记查询响应使用 `Cache-Control: no-store`。
 
-## 部署令牌与升级
+## OAuth 与升级
 
-启用 OAuth 时，把 `DEPLOYMENT_TOKEN` 放在私密 `.env` 或容器环境变量中。使用 32 字节随机值的 Base64URL 编码，`npm run init` 会自动生成。部署令牌只在 uni-memory 的 OAuth 授权页输入。每个客户端通过授权码流程获得自己的访问令牌，并可请求刷新令牌。
+启用 OAuth 前，请先按 [Web 管理台](admin-ui.md) 配置 HTTPS 和管理员凭据。OAuth 使用管理台登录和授权确认。每个客户端通过授权码流程获得自己的访问令牌，并可请求刷新令牌。
 
-升级前备份数据库与私密配置，保留 `OAUTH_COOKIE_KEY` 和原签名密钥，再重新构建应用容器。服务启动时自动执行新增迁移，也可用 `npm run migrate` 在启动前执行。更换部署令牌后需要重建容器，已签发的客户端令牌可通过下列命令单独撤销。
+升级前备份数据库与私密配置，保留 `OAUTH_COOKIE_KEY` 和原签名密钥，再重新构建应用容器。服务启动时自动执行新增迁移，也可用 `npm run migrate` 在启动前执行。旧版本升级后，打开中的 OAuth 授权页面需要重新发起。已签发的客户端令牌可通过下列命令单独撤销。
 
 ## 凭据与审计
 

@@ -21,6 +21,8 @@ import { createApp } from '../src/app.js';
 import { readAudit } from '../src/audit.js';
 import { changeBearer, createBearer, listBearers } from '../src/tokens.js';
 import { createOAuth } from '../src/oauth.js';
+import { generateAdminSecret } from '../src/admin-credentials.js';
+import { Secret, TOTP } from 'otpauth';
 import { collectionName, type Embedder } from '../src/embedding.js';
 import { organize } from '../src/organize.js';
 import { scopeSchema } from '../src/scope.js';
@@ -320,7 +322,7 @@ test('启动阶段 OAuth 配置失败时关闭已创建的推理线程并退出'
   // 不阻塞测试 HTTP 服务的事件循环，避免子进程运行期间 keep-alive 连接失效。
   const child = spawn(process.execPath, [fileURLToPath(new URL('../src/main.js', import.meta.url))], {
     env: { ...process.env, DATABASE_URL: connection, PUBLIC_URL: 'http://127.0.0.1:3000',
-      EMBEDDING_MODEL: 'gemma2', EMBEDDING_DTYPE: 'q4', OAUTH_ENABLED: 'true', DEPLOYMENT_TOKEN: '', OAUTH_COOKIE_KEY: '' },
+      EMBEDDING_MODEL: 'gemma2', EMBEDDING_DTYPE: 'q4', OAUTH_ENABLED: 'true', OAUTH_COOKIE_KEY: '' },
     stdio: ['ignore', 'ignore', 'pipe'], timeout: 15000,
   });
   let stderr = '';
@@ -1043,17 +1045,22 @@ test('整理 API 只发送所选当前事实，返回建议不写库，并处理
   } finally { await new Promise<void>(resolve => { mock.close(() => resolve()); mock.closeAllConnections(); }); }
 });
 
-test('OAuth 部署令牌、独立客户端、授权码与 PKCE、拒绝、刷新轮换和撤销', async () => {
+test('OAuth 管理台授权、独立客户端、授权码与 PKCE、拒绝、刷新轮换和撤销', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'uni-memory-oauth-'));
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwksPath = join(directory, 'jwks.json');
   await writeFile(jwksPath, JSON.stringify({ keys: [{ ...privateKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256', use: 'sig' }] }));
   const oauthServer = createServer(); oauthServer.listen(0, '127.0.0.1'); await once(oauthServer, 'listening');
   const address = oauthServer.address(); assert(address && typeof address !== 'string');
-  const origin = `http://127.0.0.1:${address.port}`;
-  const deploymentToken = randomBytes(32).toString('base64url');
+  const local = `http://127.0.0.1:${address.port}`;
+  const origin = local.replace('http:', 'https:');
+  const password = randomUUID();
+  const adminSecretPath = join(directory, 'admin.json');
+  const adminSecret = await generateAdminSecret(password);
+  await writeFile(adminSecretPath, JSON.stringify(adminSecret), { mode: 0o600 });
   const settings = { ...cfg, publicUrl: origin, resource: `${origin}/mcp`, allowedOrigins: [origin],
-    deploymentToken, cookieKey: randomBytes(32).toString('hex'), jwksPath,
+    adminEnabled: true, adminUsername: 'synthetic', adminSecretPath, trustProxy: ['loopback'],
+    cookieKey: randomBytes(32).toString('hex'), jwksPath,
     oauthClients: JSON.stringify([
       { client_id: 'synthetic-chatgpt', redirect_uris: [`${origin}/callback`] },
       { client_id: 'synthetic-second', application_type: 'native', redirect_uris: ['http://127.0.0.1/callback'] },
@@ -1061,21 +1068,30 @@ test('OAuth 部署令牌、独立客户端、授权码与 PKCE、拒绝、刷新
   const provider = await createOAuth(pool, settings);
   oauthServer.on('request', createApp({ cfg: settings, pool, qdrant, provider }));
   const jar = new Map<string, string>();
-  async function http(path: string, body?: URLSearchParams) {
-    const response = await fetch(new URL(path, origin), { redirect: 'manual', method: body ? 'POST' : 'GET',
-      headers: { Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '), ...(body ? { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' } : {}) }, body });
+  let csrf = '';
+  async function http(path: string, body?: URLSearchParams | object, headers: Record<string, string> = {}) {
+    const target = new URL(path, origin);
+    assert.equal(target.origin, origin);
+    const form = body instanceof URLSearchParams;
+    const response = await fetch(local + target.pathname + target.search, { redirect: 'manual', method: body ? 'POST' : 'GET',
+      headers: { 'x-forwarded-proto': 'https', 'x-uni-memory-admin': '1',
+        Cookie: [...jar].map(([k, v]) => `${k}=${v}`).join('; '),
+        ...(body && { Origin: origin, 'x-csrf-token': csrf, 'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json' }),
+        ...headers },
+      body: body === undefined ? undefined : form ? body : JSON.stringify(body) });
     for (const cookie of response.headers.getSetCookie()) {
       const [pair] = cookie.split(';'); const index = pair!.indexOf('='); jar.set(pair!.slice(0, index), pair!.slice(index + 1));
     }
     return response;
   }
   async function authorize(verifier: string, clientId = 'synthetic-chatgpt', decision = 'allow') {
-    const params = new URLSearchParams({ client_id: clientId, redirect_uri: `${origin}/callback`, response_type: 'code', scope: 'offline_access memory:read',
+    const callbackUrl = (clientId === 'synthetic-second' ? local : origin) + '/callback';
+    const params = new URLSearchParams({ client_id: clientId, redirect_uri: callbackUrl, response_type: 'code', scope: 'offline_access memory:read',
       code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', resource: settings.resource, state: 'synthetic-state', prompt: 'consent' });
     let response = await http(`/oauth/auth?${params}`);
     for (let i = 0; i < 12; i++) {
       const location = response.headers.get('location');
-      if (location?.startsWith(`${origin}/callback`)) {
+      if (location?.startsWith(callbackUrl)) {
         const callback = new URL(location); assert.equal(callback.searchParams.get('state'), 'synthetic-state');
         assert.equal(callback.searchParams.get('iss'), `${origin}/oauth`);
         if (decision === 'deny') {
@@ -1087,21 +1103,23 @@ test('OAuth 部署令牌、独立客户端、授权码与 PKCE、拒绝、刷新
       }
       assert(location, `OAuth missing redirect: ${response.status} ${await response.text()}`);
       response = await http(location);
-      if (response.status === 200 && new URL(location, origin).pathname.startsWith('/interaction/')) {
-        const html = await response.text();
-        const csrf = /name="csrf" value="([a-f0-9]+)"/.exec(html)?.[1]; assert(csrf);
-        if (html.includes('name="deployment_token"')) {
-          const rejected = await http(location, new URLSearchParams({ csrf: 'wrong', deployment_token: deploymentToken }));
-          assert.equal(rejected.status, 403);
-          response = await http(location, new URLSearchParams({ csrf, deployment_token: deploymentToken }));
-        } else {
-          response = await http(location, new URLSearchParams({ csrf, decision }));
-        }
+      if (response.status === 200 && new URL(location, origin).pathname.startsWith('/admin/oauth/')) {
+        const api = new URL(location, origin).pathname + '/decision';
+        const details = await http(api);
+        assert.equal(details.status, 200, await details.clone().text());
+        const phase = (await details.json()).phase;
+        const answer = await http(api, { decision: phase === 'login' ? 'continue' : decision });
+        assert.equal(answer.status, 200, await answer.clone().text());
+        response = await http((await answer.json()).next);
       }
     }
     throw new Error('OAuth redirect loop');
   }
   try {
+    const otp = new TOTP({ secret: Secret.fromBase32(adminSecret.totp_secret) }).generate();
+    const login = await http('/admin/api/login', { username: 'synthetic', password, code: otp });
+    assert.equal(login.status, 200);
+    ({ csrf } = await login.json());
     const metadata = await (await http('/oauth/.well-known/oauth-authorization-server')).json();
     assert(metadata.code_challenge_methods_supported.includes('S256'));
     const canonicalMetadata = await http('/.well-known/oauth-authorization-server/oauth');
@@ -1126,10 +1144,10 @@ test('OAuth 部署令牌、独立客户端、授权码与 PKCE、拒绝、刷新
     assert(tokens.refresh_token);
     assert.equal(tokens.token_type.toLowerCase(), 'bearer');
     assert(!tokens.id_token);
-    const call = await fetch(`${origin}/v1/memories/context?namespaces=global`, { headers: { Authorization: `Bearer ${tokens.access_token}` } }); assert.equal(call.status, 200);
+    const call = await http('/v1/memories/context?namespaces=global', undefined, { Authorization: `Bearer ${tokens.access_token}` }); assert.equal(call.status, 200);
     const replay = await http('/oauth/token', params); assert.equal(replay.status, 400);
     const secondCode = await authorize(verifier, 'synthetic-second');
-    const secondParams = new URLSearchParams({ ...Object.fromEntries(params), code: secondCode, client_id: 'synthetic-second' });
+    const secondParams = new URLSearchParams({ ...Object.fromEntries(params), code: secondCode, client_id: 'synthetic-second', redirect_uri: `${local}/callback` });
     const second = await (await http('/oauth/token', secondParams)).json();
     assert(second.access_token);
     assert.notEqual(second.access_token, tokens.access_token);
@@ -1143,11 +1161,11 @@ test('OAuth 部署令牌、独立客户端、授权码与 PKCE、拒绝、刷新
     assert(refreshed.access_token); assert(refreshed.refresh_token); assert.notEqual(refreshed.refresh_token, fresh.refresh_token);
     const unrelated = await http(metadata.revocation_endpoint, new URLSearchParams({ client_id: 'synthetic-second', token: refreshed.refresh_token }));
     assert.equal(unrelated.status, 200);
-    assert.equal((await fetch(`${origin}/v1/memories/context?namespaces=global`, { headers: { Authorization: `Bearer ${refreshed.access_token}` } })).status, 200);
+    assert.equal((await http('/v1/memories/context?namespaces=global', undefined, { Authorization: `Bearer ${refreshed.access_token}` })).status, 200);
     const revoked = await http(metadata.revocation_endpoint, new URLSearchParams({ client_id: 'synthetic-chatgpt', token: refreshed.refresh_token, token_type_hint: 'refresh_token' }));
     assert.equal(revoked.status, 200);
-    assert.equal((await fetch(`${origin}/v1/memories/context?namespaces=global`, { headers: { Authorization: `Bearer ${refreshed.access_token}` } })).status, 401);
-    assert.equal((await fetch(`${origin}/v1/memories/context?namespaces=global`, { headers: { Authorization: `Bearer ${second.access_token}` } })).status, 200);
+    assert.equal((await http('/v1/memories/context?namespaces=global', undefined, { Authorization: `Bearer ${refreshed.access_token}` })).status, 401);
+    assert.equal((await http('/v1/memories/context?namespaces=global', undefined, { Authorization: `Bearer ${second.access_token}` })).status, 200);
   } finally {
     await new Promise<void>(resolve => { oauthServer.close(() => resolve()); oauthServer.closeAllConnections(); });
     await rm(directory, { recursive: true, force: true });

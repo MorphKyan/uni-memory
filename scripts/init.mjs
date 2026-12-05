@@ -32,7 +32,6 @@ const configuration = [
   defaults.trimEnd(), '',
   `POSTGRES_PASSWORD=${randomBytes(32).toString('hex')}`,
   `QDRANT_API_KEY=${randomBytes(32).toString('hex')}`,
-  `DEPLOYMENT_TOKEN=${randomBytes(32).toString('base64url')}`,
   `OAUTH_COOKIE_KEY=${randomBytes(48).toString('base64url')}`, '',
 ].join('\n');
 await writePrivate(keyPath, JSON.stringify({ keys: [jwk] }), true);
@@ -42,4 +41,4 @@ try {
   await unlink(keyPath);
   throw error;
 }
-console.log('已生成本地配置及密钥。OAuth 部署令牌保存在私密 .env，请勿提交或转发。');
+console.log('已生成本地配置及密钥。请勿提交或转发私密 .env。');

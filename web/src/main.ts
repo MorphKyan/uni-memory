@@ -10,6 +10,7 @@ const router = createRouter({
     { path: '/memories', component: () => import('./pages/Memories.vue') },
     { path: '/clients', component: () => import('./pages/Clients.vue') },
     { path: '/status', component: () => import('./pages/Status.vue') },
+    { path: '/oauth/:uid', name: 'oauth', component: () => import('./pages/OAuthConsent.vue'), props: true },
     { path: '/audit', component: () => import('./pages/Audit.vue') },
   ],
 });

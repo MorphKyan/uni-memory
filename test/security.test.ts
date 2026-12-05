@@ -11,7 +11,6 @@ import { once } from 'node:events';
 import type { Pool } from 'pg';
 import { createOAuth } from '../src/oauth.js';
 import type Provider from 'oidc-provider';
-import { errors } from 'oidc-provider';
 import { organize } from '../src/organize.js';
 import { Store } from '../src/store.js';
 
@@ -52,54 +51,10 @@ test('请求频率超限返回 429 和 Retry-After', async () => {
   } finally { await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }); }
 });
 
-test('OAuth 表单校验部署令牌、同源 Origin 和 CSRF', async () => {
-  const deploymentToken = 'synthetic-oauth-deployment-token-only';
-  const cfg = config({ DEPLOYMENT_TOKEN: deploymentToken });
-  let completed = false;
-  const provider = {
-    interactionDetails: async () => {
-      if (completed) throw new errors.SessionNotFound('interaction session not found');
-      return { uid: 'synthetic', prompt: { name: 'login' }, params: { client_id: 'synthetic', scope: 'memory:read' } };
-    },
-    interactionFinished: async (_req: express.Request, res: express.Response) => { completed = true; res.status(204).end(); },
-    callback: () => (req: express.Request, res: express.Response) => {
-      if (req.url === '/.well-known/oauth-authorization-server') res.json({ issuer: `${cfg.publicUrl}/oauth` });
-      else res.status(404).end();
-    },
-  } as unknown as Provider;
-  const app = createApp({ cfg, provider, pool: {}, qdrant: {} } as unknown as Parameters<typeof createApp>[0]);
-  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
-  try {
-    const address = server.address(); assert(address && typeof address !== 'string');
-    const url = `http://127.0.0.1:${address.port}/interaction/synthetic`;
-    const metadata = await fetch(`http://127.0.0.1:${address.port}/.well-known/oauth-authorization-server/oauth`, { redirect: 'manual' });
-    assert.equal(metadata.status, 200);
-    assert.deepEqual(await metadata.json(), { issuer: `${cfg.publicUrl}/oauth` });
-    const page = await fetch(url);
-    assert.equal(page.headers.get('referrer-policy'), 'same-origin');
-    const cookie = page.headers.getSetCookie()[0]!.split(';')[0]!;
-    const html = await page.text();
-    const csrf = /name="csrf" value="([a-f0-9]+)"/.exec(html)![1]!;
-    assert(html.includes('name="deployment_token"') && !html.includes(deploymentToken));
-    const submit = (origin: string, value = csrf, token = deploymentToken) => fetch(url, { method: 'POST',
-      headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ csrf: value, deployment_token: token }) });
-    for (const origin of ['null', 'https://attacker.invalid']) assert.equal((await submit(origin)).status, 403);
-    const missingForm = await fetch(url, { method: 'POST', headers: { Origin: cfg.publicUrl, Cookie: cookie } });
-    assert.equal(missingForm.status, 403);
-    assert.deepEqual(await missingForm.json(), { error: 'invalid_csrf' });
-    assert.equal((await submit(cfg.publicUrl, 'wrong')).status, 403);
-    assert.equal((await submit(cfg.publicUrl, csrf, 'x'.repeat(32))).status, 401);
-    assert.equal((await submit(cfg.publicUrl)).status, 204);
-    const repeated = await submit(cfg.publicUrl);
-    assert.equal(repeated.status, 400);
-    assert.deepEqual(await repeated.json(), { error: 'interaction_expired' });
-    assert.equal((await fetch(url)).status, 400);
-  } finally { await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }); }
-});
 test('写入输入严格、凭据拒绝与 RRF 去重', () => {
   assert.throws(() => writeSchema.parse({ key: 'x', content: 'x', client_id: 'fake' }));
   assert.throws(() => rejectSecrets({ content: 'api_key=synthetic-credentials' }));
-  assert.throws(() => rejectSecrets({ content: 'DEPLOYMENT_TOKEN=synthetic-credentials' }));
+  assert.throws(() => rejectSecrets({ content: 'LEGACY_TOKEN=synthetic-credentials' }));
   assert.doesNotThrow(() => rejectSecrets({ content: '用户希望密钥只放环境变量。' }));
   assert.deepEqual(fuse([['a', 'b', 'a'], ['b', 'c']], 3), ['b', 'a', 'c']);
 });
@@ -109,7 +64,7 @@ test('本机地址例外仅允许 HTTP，不接受其他协议', async () => {
   for (const protocol of ['ftp:', 'file:', 'ws:']) {
     const url = `${protocol}//localhost/callback`;
     await assert.rejects(createOAuth({} as Pool, config({
-      DEPLOYMENT_TOKEN: 'x'.repeat(32), OAUTH_COOKIE_KEY: 'y'.repeat(32),
+      ADMIN_ENABLED: 'true', PUBLIC_URL: 'https://memory.example.test', OAUTH_COOKIE_KEY: 'y'.repeat(32),
       OAUTH_CLIENTS_JSON: JSON.stringify([{ client_id: 'synthetic', redirect_uris: [url] }]),
     })), /回调地址必须使用 HTTPS 或本机 HTTP/);
     await assert.rejects(organize({} as Pool, config({
@@ -118,16 +73,17 @@ test('本机地址例外仅允许 HTTP，不接受其他协议', async () => {
   }
 });
 
-test('OAuth 要求在部署环境配置有效令牌', async () => {
-  for (const value of [undefined, 'short', '片段'.repeat(32)]) {
-    await assert.rejects(createOAuth({} as Pool, config({
-      DEPLOYMENT_TOKEN: value, OAUTH_COOKIE_KEY: 'y'.repeat(32),
-    })), /DEPLOYMENT_TOKEN/);
+test('OAuth 要求启用 HTTPS 管理台和有效 Cookie 密钥', async () => {
+  for (const env of [{ PUBLIC_URL: 'https://memory.example.test' }, { ADMIN_ENABLED: 'true' }]) {
+    await assert.rejects(createOAuth({} as Pool, config(env)), /ADMIN_ENABLED/);
   }
+  await assert.rejects(createOAuth({} as Pool, config({
+    ADMIN_ENABLED: 'true', PUBLIC_URL: 'https://memory.example.test',
+  })), /OAUTH_COOKIE_KEY/);
 });
 
 test('管理台默认关闭，独立 Bearer 可访问且权限不足触发质询', async t => {
-  const deploymentToken = 'synthetic-deployment-token-for-authorization';
+  const invalidToken = 'synthetic-invalid-token-for-authorization';
   const reader = 'synthetic-static-bearer-read-client';
   const writer = 'synthetic-static-bearer-write-client';
   const makeRecord = (token: string, client_id: string, scopes: string[]) => [
@@ -143,7 +99,7 @@ test('管理台默认关闭，独立 Bearer 可访问且权限不足触发质询
     return { status: 'deleted', id: 'synthetic-deleted-memory' };
   });
   const app = createApp({
-    cfg: config({ DEPLOYMENT_TOKEN: deploymentToken }),
+    cfg: config({}),
     pool: { query: async (sql: string, args: string[]) => {
       if (sql.includes('GROUP BY namespace')) throw new SyntaxError('synthetic server-side parse error');
       return { rows: sql.includes('FROM client_tokens') ? [records.get(args[0]!)] : [] };
@@ -182,7 +138,7 @@ test('管理台默认关闭，独立 Bearer 可访问且权限不足触发质询
         } },
       }),
     });
-    const invalid = await mcp(deploymentToken);
+    const invalid = await mcp(invalidToken);
     assert.equal(invalid.status, 401);
     assert.match(invalid.headers.get('www-authenticate') ?? '', /error="invalid_token".*resource_metadata="/);
     const denied = await mcp(reader);
@@ -213,7 +169,7 @@ test('代理 Host 不影响应用；非可信来源不能伪造 OAuth HTTPS', as
       assert.equal(response.status, trusted ? 200 : 403);
       if (trusted) assert.deepEqual(await response.json(), { protocol: 'https', forwardedHost: null });
       else assert.deepEqual(await response.json(), { error: 'https_required' });
-      assert.equal((await fetch(`${base}/interaction/synthetic`, { method: 'POST' })).status, 403);
+      assert.equal((await fetch(`${base}/interaction/synthetic`, { method: 'POST' })).status, 404);
     } finally { await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }); }
   }
 });

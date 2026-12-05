@@ -6,6 +6,7 @@ const messages: Record<string, string> = {
   invalid_input: '请检查输入格式和长度。',
   authentication_required: '会话已结束，请重新登录。',
   invalid_login: '用户名、密码或动态码不正确，或动态码已使用。',
+  interaction_expired: '授权请求已过期。请回到客户端重新发起授权。',
   invalid_csrf: '会话校验失败，请刷新页面后重试。',
   invalid_origin: '请求来源校验失败，请通过配置的 HTTPS 域名访问。',
   https_required: '管理台需要 HTTPS。',
@@ -27,6 +28,14 @@ export function errorText(error: unknown) {
 }
 
 export async function api<T>(path: string, body?: unknown): Promise<T> {
+  return adminRequest<T>(`/admin/api${path}`, body);
+}
+
+export function oauthDecision<T>(uid: string, body?: { decision: 'continue' | 'allow' | 'deny' }) {
+  return adminRequest<T>(`/admin/oauth/${encodeURIComponent(uid)}/decision`, body);
+}
+
+async function adminRequest<T>(path: string, body?: unknown): Promise<T> {
   const method = body === undefined ? 'GET' : 'POST';
   const headers: Record<string, string> = { 'x-uni-memory-admin': '1', Accept: 'application/json' };
   const priorSession = session.value;
@@ -34,7 +43,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
     headers['Content-Type'] = 'application/json';
     if (priorSession) headers['x-csrf-token'] = priorSession.csrf;
   }
-  const response = await fetch(`/admin/api${path}`, {
+  const response = await fetch(path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store',
   });
   if (response.status === 204) return undefined as T;
